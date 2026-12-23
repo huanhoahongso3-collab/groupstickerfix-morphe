@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-23T09:55:22",
-  "description": "GroupStickerFix Morphe Patches v1.0.2 (release)",
-  "download_url": "https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/releases/download/v1.0.2/patches-1.0.2.mpp",
+  "created_at": "2026-12-23T10:46:04",
+  "description": "GroupStickerFix Morphe Patches v1.0.2-dev.15 (dev)",
+  "download_url": "https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/releases/download/v1.0.2-dev.15/patches-1.0.2-dev.15.mpp",
   "signature_download_url": "",
-  "version": "1.0.2",
+  "version": "1.0.2-dev.15",
   "public_key": "/xiAk+ijQGoDaLuMm2yPrQIOzyXitXta84XhjPSp0Kw="
 }
