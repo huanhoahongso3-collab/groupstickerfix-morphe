@@ -64,60 +64,6 @@
         }
       ],
       "options": []
-    },
-    {
-      "name": "Spotify Anti-Detection (Root / Hook / Integrity Bypass)",
-      "description": "Bypasses Spotify/Ravelin root, Xposed/Pine hook, emulator, debugger, ADB, developer-option, code-integrity, install-source and app-signature checks.",
-      "default": true,
-      "category": null,
-      "compatiblePackages": [
-        {
-          "packageName": "com.spotify.music",
-          "name": "Spotify",
-          "description": null,
-          "apkFileType": "APK",
-          "appIconColor": "#1DB954",
-          "signatures": null,
-          "formFactor": "MOBILE",
-          "targets": [
-            {
-              "version": null,
-              "versionCodes": null,
-              "isExperimental": false,
-              "minSdk": null,
-              "description": "Any version supported by dhp.tpl.spotify.webview"
-            }
-          ]
-        }
-      ],
-      "options": []
-    },
-    {
-      "name": "Spotify WebView (Non-Root Module Loader)",
-      "description": "Loads the installed Spotify WebView Xposed module (dhp.tpl.spotify.webview) into non-root Spotify using Pine with antiChecks enabled and silent logging.",
-      "default": true,
-      "category": null,
-      "compatiblePackages": [
-        {
-          "packageName": "com.spotify.music",
-          "name": "Spotify",
-          "description": null,
-          "apkFileType": "APK",
-          "appIconColor": "#1DB954",
-          "signatures": null,
-          "formFactor": "MOBILE",
-          "targets": [
-            {
-              "version": null,
-              "versionCodes": null,
-              "isExperimental": false,
-              "minSdk": null,
-              "description": "Any version supported by dhp.tpl.spotify.webview"
-            }
-          ]
-        }
-      ],
-      "options": []
     }
   ]
 }

@@ -94,7 +94,6 @@ private fun createModuleResourcePatch(modulePackage: String) = resourcePatch {
 }
 
 private val groupStickerFixResourcePatch = createModuleResourcePatch(Constants.MODULE_PACKAGE)
-private val spotifyWebViewResourcePatch = createModuleResourcePatch(Constants.SPOTIFY_MODULE_PACKAGE)
 
 @Suppress("unused")
 val groupStickerFixPatch = bytecodePatch(
@@ -114,24 +113,6 @@ val groupStickerFixPatch = bytecodePatch(
 
     execute {
         injectModuleLoader(loaderMethod = "init")
-    }
-}
-
-@Suppress("unused")
-val spotifyWebViewPatch = bytecodePatch(
-    name = "Spotify WebView (Non-Root Module Loader)",
-    description = "Loads the installed Spotify WebView Xposed module (dhp.tpl.spotify.webview) into non-root Spotify using Pine with antiChecks enabled and silent logging.",
-    default = true
-) {
-    compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
-
-    dependsOn(spotifyWebViewResourcePatch)
-    dependsOn(spotifyAntiDetectionPatch)
-
-    extendWith("extensions/extension.mpe")
-
-    execute {
-        injectModuleLoader(loaderMethod = "initSpotify")
     }
 }
 

@@ -21,9 +21,6 @@ Instead of re-implementing every hook as fragile static smali patches, this bund
 | Messenger | `com.facebook.orca` | `dhp.tpl.groupstickerfix` | Any (`null`) |
 | Instagram | `com.instagram.android` | `dhp.tpl.groupstickerfix` | Any (`null`) |
 | Zalo | `com.zing.zalo` | `dhp.tpl.groupstickerfix` | Any (`null`) |
-| Spotify | `com.spotify.music` | [`dhp.tpl.spotify.webview`](https://github.com/huanhoahongso3-collab/upgraded-disco) | Any (`null`) |
-
-> **Spotify anti-detection note:** The Spotify patch enables `PineConfig.antiChecks = true`, disables debug/loader logging, and enables `PineConfig.disableHiddenApiPolicy = true`. For full native-level hiding comparable to LSPatch/LSPlant, a custom C++ LSPlant + XposedBridge JNI wrapper would be required instead of Pine.
 
 > **Scope & combining patches:** These patches are primarily made to work for my own setup/modules and only inject a runtime Xposed loader (targeting **any** app version). You can freely combine them with other Morphe patch bundles (e.g., Hush\* counterparts and similar patches) to add more features.
 
