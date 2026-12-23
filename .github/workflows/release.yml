@@ -176,9 +176,9 @@ jobs:
 
           if git ls-remote --exit-code --heads origin "$TARGET_BRANCH" >/dev/null 2>&1; then
             git fetch origin "$TARGET_BRANCH"
-            git checkout -B "$TARGET_BRANCH" "origin/${TARGET_BRANCH}"
+            git checkout -f -B "$TARGET_BRANCH" "origin/${TARGET_BRANCH}"
           else
-            git checkout -B "$TARGET_BRANCH"
+            git checkout -f -B "$TARGET_BRANCH"
           fi
 
           if [ "$CHANNEL" = "dev" ]; then
