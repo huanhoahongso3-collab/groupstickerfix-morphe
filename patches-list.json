@@ -1,5 +1,96 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file. If you are not using semantic release, then on every release regenerate this file by running \"./gradlew generatePatchesList\" and commit patches-list.json with patches-bundle.json",
-  "version": "0.0.0",
-  "patches": []
+  "version": "1.0.0",
+  "patches": [
+    {
+      "name": "GroupStickerFix (Non-Root Module Loader)",
+      "description": "Loads the installed GroupStickerFix Xposed module (dhp.tpl.groupstickerfix) into non-root Messenger, Instagram, or Zalo using Pine. Works with any app version supported by DexKit.",
+      "default": true,
+      "category": null,
+      "compatiblePackages": [
+        {
+          "packageName": "com.facebook.orca",
+          "name": "Messenger",
+          "description": null,
+          "apkFileType": "APK",
+          "appIconColor": "#0084FF",
+          "signatures": null,
+          "formFactor": "MOBILE",
+          "targets": [
+            {
+              "version": null,
+              "versionCodes": null,
+              "isExperimental": false,
+              "minSdk": null,
+              "description": "Any version (GroupStickerFix resolves hooks dynamically via DexKit at runtime)"
+            }
+          ]
+        },
+        {
+          "packageName": "com.instagram.android",
+          "name": "Instagram",
+          "description": null,
+          "apkFileType": "APK",
+          "appIconColor": "#E1306C",
+          "signatures": null,
+          "formFactor": "MOBILE",
+          "targets": [
+            {
+              "version": null,
+              "versionCodes": null,
+              "isExperimental": false,
+              "minSdk": null,
+              "description": "Any version (GroupStickerFix resolves hooks dynamically via DexKit at runtime)"
+            }
+          ]
+        },
+        {
+          "packageName": "com.zing.zalo",
+          "name": "Zalo",
+          "description": null,
+          "apkFileType": "APK",
+          "appIconColor": "#0068FF",
+          "signatures": null,
+          "formFactor": "MOBILE",
+          "targets": [
+            {
+              "version": null,
+              "versionCodes": null,
+              "isExperimental": false,
+              "minSdk": null,
+              "description": "Any version (GroupStickerFix resolves hooks dynamically via DexKit at runtime)"
+            }
+          ]
+        }
+      ],
+      "options": []
+    },
+    {
+      "name": "Spotify WebView (Non-Root Module Loader)",
+      "description": "Loads the installed Spotify WebView Xposed module (dhp.tpl.spotify.webview) into non-root Spotify using Pine with antiChecks enabled and silent logging.",
+      "default": true,
+      "category": null,
+      "compatiblePackages": [
+        {
+          "packageName": "com.spotify.music",
+          "name": "Spotify",
+          "description": null,
+          "apkFileType": "APK",
+          "appIconColor": "#1DB954",
+          "signatures": null,
+          "formFactor": "MOBILE",
+          "targets": [
+            {
+              "version": null,
+              "versionCodes": null,
+              "isExperimental": false,
+              "minSdk": null,
+              "description": "Any version supported by dhp.tpl.spotify.webview"
+            }
+          ]
+        }
+      ],
+      "options": []
+    }
+  ]
 }
