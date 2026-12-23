@@ -126,6 +126,7 @@ val spotifyWebViewPatch = bytecodePatch(
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
 
     dependsOn(spotifyWebViewResourcePatch)
+    dependsOn(spotifyAntiDetectionPatch)
 
     extendWith("extensions/extension.mpe")
 
