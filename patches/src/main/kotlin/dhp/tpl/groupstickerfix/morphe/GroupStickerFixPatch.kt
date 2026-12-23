@@ -1,6 +1,7 @@
 package dhp.tpl.groupstickerfix.morphe
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
+import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
@@ -17,7 +18,7 @@ private val SUPPORTED_ABIS = listOf("arm64-v8a", "armeabi-v7a")
 @Volatile
 private var targetApplicationClass: String? = null
 
-private val groupStickerFixResourcePatch = resourcePatch {
+private fun createModuleResourcePatch(modulePackage: String) = resourcePatch {
     execute {
         document("AndroidManifest.xml").use { doc ->
             val manifest = doc.documentElement
@@ -37,8 +38,8 @@ private val groupStickerFixResourcePatch = resourcePatch {
                 else -> "$pkg.$rawName"
             }
 
-            // Add <queries><package android:name="dhp.tpl.groupstickerfix" /></queries>
-            // so Android 11+ (API 30+) allows checking whether GroupStickerFix is installed.
+            // Add <queries><package android:name="<modulePackage>" /></queries>
+            // so Android 11+ (API 30+) allows checking whether the module APK is installed.
             val queriesNodes = manifest.getElementsByTagName("queries")
             val queriesEl: Element = if (queriesNodes.length > 0) {
                 queriesNodes.item(0) as Element
@@ -52,14 +53,14 @@ private val groupStickerFixResourcePatch = resourcePatch {
                 val node = pkgNodes.item(i) as? Element ?: continue
                 val declared = node.getAttributeNS(ANDROID_NS, "name")
                     .ifEmpty { node.getAttribute("android:name") }
-                if (declared == Constants.MODULE_PACKAGE) {
+                if (declared == modulePackage) {
                     alreadyDeclared = true
                     break
                 }
             }
             if (!alreadyDeclared) {
                 val pkgEl = doc.createElement("package")
-                pkgEl.setAttribute("android:name", Constants.MODULE_PACKAGE)
+                pkgEl.setAttribute("android:name", modulePackage)
                 queriesEl.appendChild(pkgEl)
             }
         }
@@ -92,6 +93,9 @@ private val groupStickerFixResourcePatch = resourcePatch {
     }
 }
 
+private val groupStickerFixResourcePatch = createModuleResourcePatch(Constants.MODULE_PACKAGE)
+private val spotifyWebViewResourcePatch = createModuleResourcePatch(Constants.SPOTIFY_MODULE_PACKAGE)
+
 @Suppress("unused")
 val groupStickerFixPatch = bytecodePatch(
     name = "GroupStickerFix (Non-Root Module Loader)",
@@ -109,44 +113,65 @@ val groupStickerFixPatch = bytecodePatch(
     extendWith("extensions/extension.mpe")
 
     execute {
-        val appClassName = targetApplicationClass
-            ?: throw PatchException("Target APK does not declare a custom Application class in AndroidManifest.xml")
-
-        val appType = "L${appClassName.replace('.', '/')};"
-
-        // Prefer attachBaseContext(Context) so the loader runs before Instrumentation.callApplicationOnCreate.
-        val attachTarget = findMethodInHierarchy(
-            startType = appType,
-            name = "attachBaseContext",
-            params = listOf("Landroid/content/Context;")
-        )
-        if (attachTarget != null) {
-            val insertIndex = findAfterSuperCall(attachTarget, "attachBaseContext")
-            attachTarget.addInstruction(
-                insertIndex,
-                "invoke-static {p1}, ${Constants.LOADER_CLASS}->init(Landroid/content/Context;)V"
-            )
-            return@execute
-        }
-
-        // Fallback to onCreate()V if attachBaseContext is not overridden in the app's class hierarchy.
-        val onCreateTarget = findMethodInHierarchy(
-            startType = appType,
-            name = "onCreate",
-            params = emptyList()
-        ) ?: throw PatchException(
-            "Could not find attachBaseContext(Context) or onCreate() in hierarchy of $appClassName"
-        )
-
-        val insertIndex = findAfterSuperCall(onCreateTarget, "onCreate")
-        onCreateTarget.addInstruction(
-            insertIndex,
-            "invoke-static {p0}, ${Constants.LOADER_CLASS}->init(Landroid/content/Context;)V"
-        )
+        injectModuleLoader(loaderMethod = "init")
     }
 }
 
-private fun app.morphe.patcher.patch.BytecodePatchContext.findMethodInHierarchy(
+@Suppress("unused")
+val spotifyWebViewPatch = bytecodePatch(
+    name = "Spotify WebView (Non-Root Module Loader)",
+    description = "Loads the installed Spotify WebView Xposed module (dhp.tpl.spotify.webview) into non-root Spotify using Pine with antiChecks enabled and silent logging.",
+    default = true
+) {
+    compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
+
+    dependsOn(spotifyWebViewResourcePatch)
+
+    extendWith("extensions/extension.mpe")
+
+    execute {
+        injectModuleLoader(loaderMethod = "initSpotify")
+    }
+}
+
+private fun BytecodePatchContext.injectModuleLoader(loaderMethod: String) {
+    val appClassName = targetApplicationClass
+        ?: throw PatchException("Target APK does not declare a custom Application class in AndroidManifest.xml")
+
+    val appType = "L${appClassName.replace('.', '/')};"
+
+    // Prefer attachBaseContext(Context) so the loader runs before Instrumentation.callApplicationOnCreate.
+    val attachTarget = findMethodInHierarchy(
+        startType = appType,
+        name = "attachBaseContext",
+        params = listOf("Landroid/content/Context;")
+    )
+    if (attachTarget != null) {
+        val insertIndex = findAfterSuperCall(attachTarget, "attachBaseContext")
+        attachTarget.addInstruction(
+            insertIndex,
+            "invoke-static {p1}, ${Constants.LOADER_CLASS}->$loaderMethod(Landroid/content/Context;)V"
+        )
+        return
+    }
+
+    // Fallback to onCreate()V if attachBaseContext is not overridden in the app's class hierarchy.
+    val onCreateTarget = findMethodInHierarchy(
+        startType = appType,
+        name = "onCreate",
+        params = emptyList()
+    ) ?: throw PatchException(
+        "Could not find attachBaseContext(Context) or onCreate() in hierarchy of $appClassName"
+    )
+
+    val insertIndex = findAfterSuperCall(onCreateTarget, "onCreate")
+    onCreateTarget.addInstruction(
+        insertIndex,
+        "invoke-static {p0}, ${Constants.LOADER_CLASS}->$loaderMethod(Landroid/content/Context;)V"
+    )
+}
+
+private fun BytecodePatchContext.findMethodInHierarchy(
     startType: String,
     name: String,
     params: List<String>

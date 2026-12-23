@@ -10,28 +10,45 @@ import android.util.Log;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import top.canyie.pine.PineConfig;
 import top.canyie.pine.xposed.PineXposed;
 
 /**
- * Runtime loader injected into non-root patched target apps (Messenger, Instagram, Zalo).
+ * Runtime loader injected into non-root patched target apps.
  *
- * When the GroupStickerFix LSPosed module APK is installed on the device, this loader
+ * When the corresponding LSPosed module APK is installed on the device, this loader
  * initializes Pine's ART hooking engine and loads the module dynamically via PineXposed
  * without requiring root or Zygote.
  */
 @SuppressWarnings("unused")
 public final class GroupStickerFixLoader {
     private static final String TAG = "GroupStickerFixMorphe";
-    private static final String MODULE_PKG = "dhp.tpl.groupstickerfix";
-    private static final AtomicBoolean INITIALIZED = new AtomicBoolean(false);
+    private static final String DEFAULT_MODULE_PKG = "dhp.tpl.groupstickerfix";
+    private static final String SPOTIFY_MODULE_PKG = "dhp.tpl.spotify.webview";
+    private static final Set<String> LOADED_MODULES = ConcurrentHashMap.newKeySet();
 
     private GroupStickerFixLoader() {}
 
     public static void init(Context context) {
-        if (context == null || !INITIALIZED.compareAndSet(false, true)) {
+        init(context, DEFAULT_MODULE_PKG, false);
+    }
+
+    public static void initSpotify(Context context) {
+        init(context, SPOTIFY_MODULE_PKG, true);
+    }
+
+    public static void init(Context context, String modulePkg) {
+        init(context, modulePkg, false);
+    }
+
+    public static void init(Context context, String modulePkg, boolean stealth) {
+        if (context == null || modulePkg == null || modulePkg.isEmpty()) {
+            return;
+        }
+        if (!LOADED_MODULES.add(modulePkg)) {
             return;
         }
 
@@ -45,28 +62,33 @@ public final class GroupStickerFixLoader {
             PackageManager pm = context.getPackageManager();
             ApplicationInfo moduleInfo;
             try {
-                moduleInfo = pm.getApplicationInfo(MODULE_PKG, 0);
+                moduleInfo = pm.getApplicationInfo(modulePkg, 0);
             } catch (PackageManager.NameNotFoundException e) {
-                Log.w(TAG, "Module " + MODULE_PKG + " is not installed; skipping hooks.");
+                if (!stealth) {
+                    Log.w(TAG, "Module " + modulePkg + " is not installed; skipping hooks.");
+                }
                 return;
             }
 
             String sourceDir = moduleInfo.sourceDir;
             if (sourceDir == null || sourceDir.isEmpty()) {
-                Log.w(TAG, "Module " + MODULE_PKG + " has no sourceDir; skipping hooks.");
                 return;
             }
 
             File moduleApk = new File(sourceDir);
             if (!moduleApk.exists() || !moduleApk.canRead()) {
-                Log.w(TAG, "Module APK is not readable at " + sourceDir + "; skipping hooks.");
                 return;
             }
 
             PineConfig.debug = false;
             PineConfig.debuggable = false;
+            PineConfig.antiChecks = stealth;
+            PineConfig.disableHiddenApiPolicy = true;
+            PineConfig.disableHiddenApiPolicyForPlatformDomain = true;
 
-            Log.i(TAG, "Loading " + MODULE_PKG + " from " + sourceDir + " into " + packageName);
+            if (!stealth) {
+                Log.i(TAG, "Loading " + modulePkg + " from " + sourceDir + " into " + packageName);
+            }
             PineXposed.loadModule(moduleApk);
             PineXposed.onPackageLoad(
                     packageName,
@@ -75,9 +97,13 @@ public final class GroupStickerFixLoader {
                     true,
                     context.getClassLoader()
             );
-            Log.i(TAG, "Loaded " + MODULE_PKG + " into " + packageName);
+            if (!stealth) {
+                Log.i(TAG, "Loaded " + modulePkg + " into " + packageName);
+            }
         } catch (Throwable t) {
-            Log.e(TAG, "Failed to load " + MODULE_PKG, t);
+            if (!stealth) {
+                Log.e(TAG, "Failed to load " + modulePkg, t);
+            }
         }
     }
 

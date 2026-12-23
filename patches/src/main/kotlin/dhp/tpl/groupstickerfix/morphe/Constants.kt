@@ -6,6 +6,7 @@ import app.morphe.patcher.patch.Compatibility
 
 object Constants {
     const val MODULE_PACKAGE = "dhp.tpl.groupstickerfix"
+    const val SPOTIFY_MODULE_PACKAGE = "dhp.tpl.spotify.webview"
     const val LOADER_CLASS = "Ldhp/tpl/groupstickerfix/morphe/GroupStickerFixLoader;"
 
     val COMPATIBILITY_MESSENGER = Compatibility(
@@ -43,6 +44,19 @@ object Constants {
             AppTarget(
                 version = null,
                 description = "Any version (GroupStickerFix resolves hooks dynamically via DexKit at runtime)"
+            )
+        )
+    )
+
+    val COMPATIBILITY_SPOTIFY = Compatibility(
+        name = "Spotify",
+        packageName = "com.spotify.music",
+        apkFileType = ApkFileType.APK,
+        appIconColor = 0x1DB954,
+        targets = listOf(
+            AppTarget(
+                version = null,
+                description = "Any version supported by dhp.tpl.spotify.webview"
             )
         )
     )

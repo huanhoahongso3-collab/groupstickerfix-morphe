@@ -16,11 +16,14 @@ Instead of re-implementing every hook as fragile static smali patches, this bund
 
 ## Supported Apps
 
-| App | Package Name | Versions |
-| --- | --- | --- |
-| Messenger | `com.facebook.orca` | Any (`null`) |
-| Instagram | `com.instagram.android` | Any (`null`) |
-| Zalo | `com.zing.zalo` | Any (`null`) |
+| App | Package Name | Module | Versions |
+| --- | --- | --- | --- |
+| Messenger | `com.facebook.orca` | `dhp.tpl.groupstickerfix` | Any (`null`) |
+| Instagram | `com.instagram.android` | `dhp.tpl.groupstickerfix` | Any (`null`) |
+| Zalo | `com.zing.zalo` | `dhp.tpl.groupstickerfix` | Any (`null`) |
+| Spotify | `com.spotify.music` | [`dhp.tpl.spotify.webview`](https://github.com/huanhoahongso3-collab/upgraded-disco) | Any (`null`) |
+
+> **Spotify anti-detection note:** The Spotify patch enables `PineConfig.antiChecks = true`, disables debug/loader logging, and enables `PineConfig.disableHiddenApiPolicy = true`. For full native-level hiding comparable to LSPatch/LSPlant, a custom C++ LSPlant + XposedBridge JNI wrapper would be required instead of Pine.
 
 > Tested module targets in `GroupStickerFix`: Messenger 587–590, Instagram 458, Zalo 26.10.02 / 26.12.01. Other versions rely on GroupStickerFix's DexKit fingerprints matching at runtime.
 
