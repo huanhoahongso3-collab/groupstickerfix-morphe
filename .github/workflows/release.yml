@@ -109,7 +109,11 @@ jobs:
             exit 1
           fi
           MPP_NAME=$(basename "$MPP_FILE")
-          CREATED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          CREATED_AT=$(date -u +"%Y-%m-%dT%H:%M:%S")
+          PUBLIC_KEY=""
+          if [ -f morphe-signing.pub ]; then
+            PUBLIC_KEY=$(tr -d '[:space:]' < morphe-signing.pub)
+          fi
           DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${MPP_NAME}"
 
           jq -n \
@@ -117,13 +121,14 @@ jobs:
             --arg description "GroupStickerFix Morphe Patches ${TAG} (${{ steps.meta.outputs.channel }})" \
             --arg download_url "$DOWNLOAD_URL" \
             --arg version "$VERSION" \
+            --arg public_key "$PUBLIC_KEY" \
             '{
               created_at: $created_at,
               description: $description,
               download_url: $download_url,
               signature_download_url: "",
               version: $version
-            }' > patches-bundle.json
+            } + (if $public_key != "" then {public_key: $public_key} else {} end)' > patches-bundle.json
 
           if [ -f patches-list.json ]; then
             jq --arg v "$VERSION" '.version = $v' patches-list.json > patches-list.json.tmp && mv patches-list.json.tmp patches-list.json
