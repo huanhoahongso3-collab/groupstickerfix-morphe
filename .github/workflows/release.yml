@@ -23,6 +23,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -202,3 +203,10 @@ jobs:
 
           git commit -m "chore(${CHANNEL}): Publish ${TAG} [skip ci]"
           git push --force-with-lease -u origin "$TARGET_BRANCH"
+
+      - name: Refresh dev channel after stable release
+        if: steps.meta.outputs.channel == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: gh workflow run release.yml --repo "$REPO" --ref main -f channel=dev
