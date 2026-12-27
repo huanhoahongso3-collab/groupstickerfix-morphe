@@ -48,7 +48,7 @@ private fun wrapper(
     allowDirect: Boolean = false,
 ): Pair<String, WrapperSpec> = originalReference to WrapperSpec(wrapperReference, allowDirect)
 
-private val SPOTIFY_WRAPPERS: Map<String, WrapperSpec> = listOf(
+private val MONET_WRAPPERS: Map<String, WrapperSpec> = listOf(
     // Monet color hooks.
     wrapper(
         "Landroid/graphics/drawable/ColorDrawable;->setColor(I)V",
@@ -158,7 +158,9 @@ private val SPOTIFY_WRAPPERS: Map<String, WrapperSpec> = listOf(
         "Landroid/content/res/TypedArray;->getColor(II)I",
         "${SPOTIFY_MONET_CLASS}->typedArrayGetColor(Landroid/content/res/TypedArray;II)I",
     ),
+).toMap()
 
+private val ROUNDY_WRAPPERS: Map<String, WrapperSpec> = listOf(
     // RoundyUI drawable/view/shape hooks.
     wrapper(
         "Landroid/graphics/drawable/GradientDrawable;->setCornerRadius(F)V",
@@ -249,8 +251,10 @@ private val SPOTIFY_WRAPPERS: Map<String, WrapperSpec> = listOf(
         "Landroid/graphics/Path;->addRoundRect(Landroid/graphics/RectF;FFLandroid/graphics/Path\$Direction;)V",
         "${SPOTIFY_ROUNDY_CLASS}->pathAddRoundRect(Landroid/graphics/Path;Landroid/graphics/RectF;FFLandroid/graphics/Path\$Direction;)V",
     ),
+).toMap()
 
-    // Always-on anti-detection guards and pref-gated screenshot/playback wrappers.
+private val ANTI_DETECTION_WRAPPERS: Map<String, WrapperSpec> = listOf(
+    // Always-on anti-detection guards.
     wrapper(
         "Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;",
         "${SPOTIFY_GUARDS_CLASS}->forName(Ljava/lang/String;)Ljava/lang/Class;",
@@ -271,6 +275,10 @@ private val SPOTIFY_WRAPPERS: Map<String, WrapperSpec> = listOf(
         "Landroid/content/SharedPreferences\$Editor;->remove(Ljava/lang/String;)Landroid/content/SharedPreferences\$Editor;",
         "${SPOTIFY_GUARDS_CLASS}->remove(Landroid/content/SharedPreferences\$Editor;Ljava/lang/String;)Landroid/content/SharedPreferences\$Editor;",
     ),
+).toMap()
+
+private val SCREENSHOT_WRAPPERS: Map<String, WrapperSpec> = listOf(
+    // Pref-gated screenshot restriction bypass wrappers.
     wrapper(
         "Landroid/view/Window;->setFlags(II)V",
         "${SPOTIFY_GUARDS_CLASS}->setFlags(Landroid/view/Window;II)V",
@@ -283,6 +291,10 @@ private val SPOTIFY_WRAPPERS: Map<String, WrapperSpec> = listOf(
         "Landroid/view/SurfaceView;->setSecure(Z)V",
         "${SPOTIFY_GUARDS_CLASS}->setSecure(Landroid/view/SurfaceView;Z)V",
     ),
+).toMap()
+
+private val WEB_PLAYER_WRAPPERS: Map<String, WrapperSpec> = listOf(
+    // Keeps volume local while the Web Player device-ID spoof is enabled.
     wrapper(
         "Landroid/media/session/MediaSession;->setPlaybackToRemote(Landroid/media/VolumeProvider;)V",
         "${SPOTIFY_GUARDS_CLASS}->setPlaybackToRemote(Landroid/media/session/MediaSession;Landroid/media/VolumeProvider;)V",
@@ -316,23 +328,114 @@ private val CARD_CONSTRUCTOR_HOOKS = mapOf(
 )
 
 @Suppress("unused")
-val spotifyPatch = bytecodePatch(
-    name = "Spotify Tweaks (Monet, RoundyUI, AdBlock, Web Playback)",
-    description = "Direct Java bytecode patches for Spotify 9.2.14.22: Monet theming, RoundyUI, AdBlock, Web Playback/WebView helper, network logger, anti-detection guards, and long-press runtime settings.",
+val spotifyRuntimePatch = bytecodePatch(
+    name = "Spotify Runtime & Settings",
+    description = "Shared Spotify 9.2.14.22 runtime bootstrap: writes spotify_prefs defaults, wraps Window.Callback for the profile-avatar long-press settings sheet, handles Web Player volume keys, and loads the injected Spotify helper classes.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
+    category("Spotify")
 
     extendWith("extensions/spotify.mpe")
 
     execute {
         injectSpotifyBootstrap()
-        applyCallsiteRewrites()
+    }
+}
+
+@Suppress("unused")
+val spotifyMonetPatch = bytecodePatch(
+    name = "Spotify Monet Theme",
+    description = "Applies wallpaper-based Monet colors to Spotify 9.2.14.22 via direct callsite wrappers, ColorDrawable/PorterDuffColorFilter subclass rewrites, and View attach hooks.",
+    default = true,
+) {
+    compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
+    category("Spotify")
+    dependsOn(spotifyRuntimePatch)
+
+    execute {
+        applyCallsiteRewrites(MONET_WRAPPERS)
         rewriteConstructors()
+        injectViewAttachHook("${SPOTIFY_MONET_CLASS}->onViewAttached(${VIEW_DESCRIPTOR})V")
+    }
+}
+
+@Suppress("unused")
+val spotifyRoundyPatch = bytecodePatch(
+    name = "Spotify RoundyUI",
+    description = "Rounds Spotify 9.2.14.22 cards, artwork, outlines, bottom sheets, and custom-drawn shapes via direct callsite wrappers, constructor hooks, and View attach hooks.",
+    default = true,
+) {
+    compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
+    category("Spotify")
+    dependsOn(spotifyRuntimePatch)
+
+    execute {
+        applyCallsiteRewrites(ROUNDY_WRAPPERS)
         injectCardConstructorHooks()
-        injectViewAttachHooks()
+        injectViewAttachHook("${SPOTIFY_ROUNDY_CLASS}->onViewAttached(${VIEW_DESCRIPTOR})V")
         injectBottomSheetHook()
+    }
+}
+
+@Suppress("unused")
+val spotifyAdBlockPatch = bytecodePatch(
+    name = "Spotify AdBlock",
+    description = "Blocks Spotify 9.2.14.22 ad and tracking HTTP requests in NativeHttpConnection.send (controlled by the enable_adblock preference).",
+    default = true,
+) {
+    compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
+    category("Spotify")
+    dependsOn(spotifyRuntimePatch)
+
+    execute {
         injectNativeHttpHook()
+    }
+}
+
+@Suppress("unused")
+val spotifyWebPlayerPatch = bytecodePatch(
+    name = "Spotify Web Player",
+    description = "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests and keeps playback volume local while the WebView login helper is active (controlled by enable_web_playback).",
+    default = true,
+) {
+    compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
+    category("Spotify")
+    dependsOn(spotifyRuntimePatch)
+
+    execute {
+        applyCallsiteRewrites(WEB_PLAYER_WRAPPERS)
+        injectNativeHttpHook()
+    }
+}
+
+@Suppress("unused")
+val spotifyNetworkLoggerPatch = bytecodePatch(
+    name = "Spotify Network Logger",
+    description = "Logs Spotify 9.2.14.22 HTTP requests from NativeHttpConnection.send when the enable_network_logger preference is enabled.",
+    default = true,
+) {
+    compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
+    category("Spotify")
+    dependsOn(spotifyRuntimePatch)
+
+    execute {
+        injectNativeHttpHook()
+    }
+}
+
+@Suppress("unused")
+val spotifyScreenshotPatch = bytecodePatch(
+    name = "Spotify Screenshot Restriction Bypass",
+    description = "Removes FLAG_SECURE and secure SurfaceView protection from Spotify 9.2.14.22 so screenshots and screen recordings work (controlled by enable_screenshot).",
+    default = true,
+) {
+    compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
+    category("Spotify")
+    dependsOn(spotifyRuntimePatch)
+
+    execute {
+        applyCallsiteRewrites(SCREENSHOT_WRAPPERS)
     }
 }
 
@@ -356,7 +459,12 @@ private fun methodKey(reference: MethodReference): String {
     return "${reference.definingClass}->${reference.name}${methodDescriptor(reference)}"
 }
 
-private fun isRangeInvoke(opcode: Opcode): Boolean = opcode.name.endsWith("_RANGE")
+private fun isRangeInvoke(opcode: Opcode): Boolean {
+    return opcode == Opcode.INVOKE_VIRTUAL_RANGE ||
+        opcode == Opcode.INVOKE_DIRECT_RANGE ||
+        opcode == Opcode.INVOKE_STATIC_RANGE ||
+        opcode == Opcode.INVOKE_INTERFACE_RANGE
+}
 
 private fun registerListText(instruction: Instruction): String {
     return when (instruction) {
@@ -412,7 +520,7 @@ private fun staticInvokeText(registers: List<Int>, target: String): String {
     }
 }
 
-private fun BytecodePatchContext.applyCallsiteRewrites() {
+private fun BytecodePatchContext.applyCallsiteRewrites(wrappers: Map<String, WrapperSpec>) {
     for (classDef in patchableClasses()) {
         val mutableClass = mutableClassDefBy(classDef)
         for (method in mutableClass.methods) {
@@ -421,7 +529,7 @@ private fun BytecodePatchContext.applyCallsiteRewrites() {
             for ((index, instruction) in instructions.withIndex()) {
                 if (instruction.opcode !in REWRITABLE_OPCODES) continue
                 val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference ?: continue
-                val spec = SPOTIFY_WRAPPERS[methodKey(reference)] ?: continue
+                val spec = wrappers[methodKey(reference)] ?: continue
                 if (isDirectInvoke(instruction.opcode) && !spec.allowDirect) continue
                 val opcode = if (isRangeInvoke(instruction.opcode)) "invoke-static/range" else "invoke-static"
                 val replacement = "$opcode ${registerListText(instruction)}, ${spec.wrapperReference}"
@@ -429,6 +537,10 @@ private fun BytecodePatchContext.applyCallsiteRewrites() {
             }
         }
     }
+}
+
+internal fun BytecodePatchContext.applyAntiDetectionCallsiteRewrites() {
+    applyCallsiteRewrites(ANTI_DETECTION_WRAPPERS)
 }
 
 private fun isDirectInvoke(opcode: Opcode): Boolean {
@@ -599,9 +711,7 @@ private fun parameterRegisters(method: MutableMethod): IntArray {
     return result
 }
 
-private fun BytecodePatchContext.injectViewAttachHooks() {
-    val monetCall = "${SPOTIFY_MONET_CLASS}->onViewAttached(${VIEW_DESCRIPTOR})V"
-    val roundyCall = "${SPOTIFY_ROUNDY_CLASS}->onViewAttached(${VIEW_DESCRIPTOR})V"
+private fun BytecodePatchContext.injectViewAttachHook(hookReference: String) {
     for (classDef in patchableClasses()) {
         if (!isViewClass(classDef.type)) continue
         val mutableClass = mutableClassDefBy(classDef)
@@ -610,11 +720,7 @@ private fun BytecodePatchContext.injectViewAttachHooks() {
             if (method.parameterTypes.isNotEmpty() || method.implementation == null) continue
             val registers = parameterRegisters(method)
             if (registers.isEmpty()) continue
-            val code = buildString {
-                appendLine(staticInvokeText(listOf(registers[0]), monetCall))
-                append(staticInvokeText(listOf(registers[0]), roundyCall))
-            }
-            method.addInstructions(0, code)
+            method.addInstructions(0, staticInvokeText(listOf(registers[0]), hookReference))
         }
     }
 }
@@ -675,6 +781,11 @@ private fun BytecodePatchContext.injectNativeHttpHook() {
             ) &&
             method.implementation != null
     } ?: return
+    val alreadyHooked = method.implementation?.instructions?.any { instruction ->
+        val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+        reference?.definingClass == SPOTIFY_HTTP_CLASS && reference.name == "processRequest"
+    } == true
+    if (alreadyHooked) return
     val registers = parameterRegisters(method)
     if (registers.size < 3) return
     val target = "${SPOTIFY_HTTP_CLASS}->processRequest(Ljava/lang/Object;Ljava/lang/Object;)Z"

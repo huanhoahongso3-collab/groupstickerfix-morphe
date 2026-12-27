@@ -23,9 +23,19 @@ Instead of re-implementing every hook as fragile static smali patches, this bund
 | Zalo | `com.zing.zalo` | `dhp.tpl.groupstickerfix` | Any (`null`) |
 | Spotify | `com.spotify.music` | Built-in direct patches (no Pine) | `9.2.14.22` |
 
-> **Spotify support:** The Spotify patch is a separate direct Java bytecode implementation. It does **not** use Pine or the installed GroupStickerFix module. Ported features from [upgraded-disco](https://github.com/huanhoahongso3-collab/upgraded-disco) include AdBlock, Monet theme colors, RoundyUI, screenshot restriction bypass, Web Player ID / WebView login helper, network logger, always-on anti-detection guards, and a runtime settings sheet (long-press the profile avatar; the Premium toggle is intentionally hidden and premium-only hooks are not included). Runtime preferences use `spotify_prefs`. See [Spotify Hooks and Symptoms](docs/SPOTIFY_HOOKS_AND_SYMPTOMS.md) for per-hook symptoms and rediscovery steps.
+> **Spotify support:** Spotify uses separate direct Java bytecode patches and does **not** use Pine or the installed GroupStickerFix module. The Spotify patches are split by feature so each one can be enabled independently:
+> - **Spotify Runtime & Settings** (shared dependency of the other Spotify feature patches) — bootstrap, `spotify_prefs` defaults, profile-avatar long-press settings sheet, WebView/Web Player runtime support, and volume keys.
+> - **Spotify Monet Theme** — Monet color callsite wrappers, `ColorDrawable`/`PorterDuffColorFilter` subclass rewrites, and View attach hooks.
+> - **Spotify RoundyUI** — rounded cards/artwork/outlines/bottom sheets and custom-drawn shapes.
+> - **Spotify AdBlock** — blocks ad/tracking HTTP requests in `NativeHttpConnection.send`.
+> - **Spotify Web Player** — Web Device ID spoofing in HTTP requests plus the MediaSession playback guard.
+> - **Spotify Network Logger** — logs HTTP requests from `NativeHttpConnection.send`.
+> - **Spotify Screenshot Restriction Bypass** — removes `FLAG_SECURE` and secure SurfaceView protection.
+> - **Spotify Anti-Detection (Root / Hook / Integrity Bypass)** — Ravelin/signature/integrity structural patches plus Xposed class-lookup, telemetry DNS, and preference-clearing guards.
+>
+> Ported features from [upgraded-disco](https://github.com/huanhoahongso3-collab/upgraded-disco) use the `spotify_prefs` preferences; the Premium toggle is intentionally hidden and premium-only hooks are not included. See [Spotify Hooks and Symptoms](docs/SPOTIFY_HOOKS_AND_SYMPTOMS.md) for per-hook symptoms and rediscovery steps.
 
-> **Spotify anti-detection note:** The Spotify patch implements its guards in injected Java helpers and bytecode callsite rewrites: Xposed/LSPosed/LSPatch class lookups are blocked, telemetry/analytics DNS hosts are redirected to localhost, `SharedPreferences.Editor.remove` clearing is blocked, and Ravelin/signature/integrity checks are bypassed. No Pine runtime is loaded into Spotify.
+> **Spotify anti-detection note:** The Spotify anti-detection patch implements its guards in injected Java helpers and bytecode callsite rewrites: Xposed/LSPosed/LSPatch class lookups are blocked, telemetry/analytics DNS hosts are redirected to localhost, `SharedPreferences.Editor.remove` clearing is blocked, and Ravelin/signature/integrity checks are bypassed. No Pine runtime is loaded into Spotify.
 
 > **Scope & combining patches:** These patches are primarily made to work for my own setup/modules. Messenger, Instagram, and Zalo inject a runtime Xposed loader targeting **any** app version; Spotify targets the specific version listed above. You can freely combine them with other Morphe patch bundles (e.g., Hush\* counterparts and similar patches) to add more features.
 
@@ -46,18 +56,19 @@ Instead of re-implementing every hook as fragile static smali patches, this bund
    - If `dhp.tpl.groupstickerfix` is not installed, the loader logs a warning and returns cleanly so the app starts normally.
 
 ### Spotify
-1. **Bootstrap** — `SpotifyRuntime.init(Context)` is injected after Spotify's `Application.attachBaseContext(Context)` super call (falling back to `onCreate()`). It writes defaults to `spotify_prefs`, registers activity lifecycle callbacks, wraps `Window.Callback` for profile-avatar long-press and Web Player volume keys, and initializes Monet palette colors.
-2. **Direct bytecode callsite rewrites** — Framework and app callsites are redirected to injected static wrappers in `extensions/spotify.mpe`:
-   - Monet color transformations (`ColorDrawable`, `GradientDrawable`, `Paint`, `Canvas`, `Window`, `TextView`, resources/typed arrays, etc.).
-   - RoundyUI shape/radius hooks (`ImageView`, `CardView`, `MaterialCardView`, `EncoreCard`, `Outline`, `Canvas`, `Path`, `ArtworkView`, `BottomSheetBehavior`).
-   - Anti-detection guards (`Class.forName`, DNS hosts, preference clearing) and screenshot/media-session guards.
-   - AdBlock, Web Player spoofing, and network logging in `NativeHttpConnection.send`.
+1. **Shared runtime (`Spotify Runtime & Settings`)** — `SpotifyRuntime.init(Context)` is injected after Spotify's `Application.attachBaseContext(Context)` super call (falling back to `onCreate()`). It writes defaults to `spotify_prefs`, registers activity lifecycle callbacks, wraps `Window.Callback` for profile-avatar long-press and Web Player volume keys, and initializes Monet palette colors. Every other Spotify feature patch depends on this patch.
+2. **Direct bytecode callsite rewrites** — Each feature patch only applies its own wrappers to `extensions/spotify.mpe`:
+   - **Monet Theme**: color transforms (`ColorDrawable`, `GradientDrawable`, `Paint`, `Canvas`, `Window`, `TextView`, resources/typed arrays, etc.), constructor pairs, and View attach hooks.
+   - **RoundyUI**: shape/radius hooks (`ImageView`, `CardView`, `MaterialCardView`, `EncoreCard`, `Outline`, `Canvas`, `Path`, `ArtworkView`, `BottomSheetBehavior`), card constructor hooks, and View attach hooks.
+   - **AdBlock / Web Player / Network Logger**: all three use the same deduplicated `NativeHttpConnection.send` hook; Web Player also guards `MediaSession.setPlaybackToRemote`.
+   - **Screenshot Restriction Bypass**: `Window.setFlags`, `Window.addFlags`, and `SurfaceView.setSecure`.
+   - **Anti-Detection**: structural Ravelin/signature/integrity patches plus `Class.forName`, DNS, and preference-clearing wrappers.
 3. **Runtime UI** — Long-pressing the profile avatar opens the programmatic settings sheet. The WebView flow captures Spotify web cookies/device ID, restores sessions, and injects the Web Player session/playback hooks without Pine.
-4. **Constructors & views** — `ColorDrawable`/`PorterDuffColorFilter` construction pairs are rewritten to injected subclasses; `onAttachedToWindow` overrides of View subclasses receive Monet/RoundyUI hooks; card constructors and bottom-sheet layout hooks are injected directly.
+4. **Constructors & views** — Monet rewrites `ColorDrawable`/`PorterDuffColorFilter` construction pairs to injected subclasses; Monet and RoundyUI inject their own `onAttachedToWindow` hooks; RoundyUI injects card constructor and bottom-sheet layout hooks.
 
 ## Finding Spotify Hooks by Symptom
 
-Because the Spotify patch is version-pinned direct bytecode patching, obfuscated smali class names and callsites can change between releases. Use the separate maintainer/AI rediscovery guide, which maps every hook to its symptom, log line, search strings, and decoding workflow:
+Because the Spotify patches are version-pinned direct bytecode patching, obfuscated smali class names and callsites can change between releases. Use the separate maintainer/AI rediscovery guide, which maps every hook to its symptom, log line, search strings, and decoding workflow:
 
 **[Spotify Hooks and Symptoms (Rediscovery Guide)](docs/SPOTIFY_HOOKS_AND_SYMPTOMS.md)**
 
@@ -75,7 +86,7 @@ Quick rules: decode the target APK with **apktool only** (do not use `jadx`), ne
 
 - **`XSharedPreferences`:** On non-root Android, `GroupStickerFix`'s `HookPrefs` cannot read the module's private `shared_prefs` file inside the target app process. `HookPrefs` automatically falls back to `Prefs.defaultValue(key)` (all tweaks enabled except the experimental video Instant upload). To toggle individual tweaks on non-root, you can later add a `ContentProvider` IPC bridge in `GroupStickerFix`.
 - **Signature / Splits:** When patching APKM/XAPK splits, merge to a universal APK first if your manager requires a single APK.
-- **Spotify version lock:** The direct Spotify patch targets `9.2.14.22` only. Premium-only upstream features (UnlockPremium, LogOutPatch, SanitizeSharingLinks, FixThirdPartyLaunchersWidgets, PlaybackMonitor) are intentionally omitted, and the Premium settings toggle is hidden.
+- **Spotify version lock:** The direct Spotify patches target `9.2.14.22` only. Premium-only upstream features (UnlockPremium, LogOutPatch, SanitizeSharingLinks, FixThirdPartyLaunchersWidgets, PlaybackMonitor) are intentionally omitted, and the Premium settings toggle is hidden.
 
 ## Build
 

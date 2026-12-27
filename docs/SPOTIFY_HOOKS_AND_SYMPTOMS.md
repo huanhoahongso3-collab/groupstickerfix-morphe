@@ -1,11 +1,15 @@
 # Spotify Hooks and Symptoms (Rediscovery Guide)
 
-This document maps every Spotify hook used by the built-in direct patch to the
+This document maps every Spotify hook used by the built-in direct patches to the
 **observable symptom** that appears when the hook stops matching a new Spotify
 version, and shows how to find the replacement smali again.
 
 Target for the current implementation: **Spotify `com.spotify.music` 9.2.14.22**.
-The patch is **direct Java bytecode patching** and must stay that way:
+The implementation is split into independently selectable **direct Java bytecode
+patches** that must stay that way: `Spotify Runtime & Settings` (shared dependency
+loaded by every feature patch), `Spotify Monet Theme`, `Spotify RoundyUI`,
+`Spotify AdBlock`, `Spotify Web Player`, `Spotify Network Logger`,
+`Spotify Screenshot Restriction Bypass`, and `Spotify Anti-Detection`.
 
 - **Do not add Pine** to Spotify.
 - **Do not use `jadx`**. Decode the APK with **`apktool` only** and inspect the
@@ -255,7 +259,7 @@ picker's exact parameter types.
 
 ### Shared behavior and symptoms
 
-File: `SpotifyMonet.java`; wrapper map entries **1–27** in `SpotifyPatch.kt`.
+File: `SpotifyMonet.java`; wrapper map entries **1–27** (`MONET_WRAPPERS` in `SpotifyPatch.kt`).
 Monet is controlled by `spotify_prefs` key **`enable_monet`** (default `true`).
 `SpotifyRuntime.init()` initializes:
 
@@ -315,7 +319,7 @@ rules; a color equal to its transform is not logged. Therefore:
 | --- | --- | --- |
 | `ColorDrawable.<init>()V` / `(I)V` → `SpotifyColorDrawable` | `CONSTRUCTOR_SUBCLASSES` / `rewriteConstructors` | Solid drawables constructed by app code bypass Monet even if `setColor` wrapper exists (constructor color enters object before wrapper). |
 | `PorterDuffColorFilter.<init>(ILandroid/graphics/PorterDuff$Mode;)V` → `SpotifyPorterDuffColorFilter` | same | Icon/vector tint filters constructed with Spotify green stay original; many icons remain untinted. |
-| `SpotifyMonet.onViewAttached(View)` injected at entry of `onAttachedToWindow()V` in app View subclasses | `injectViewAttachHooks` | `ColorDrawable` backgrounds attached earlier are not recolored; plain views with resource entry names containing `shadow`/`fade`/`gradient` are not hidden; RecyclerView fading edges stay enabled. |
+| `SpotifyMonet.onViewAttached(View)` injected at entry of `onAttachedToWindow()V` in app View subclasses | `injectViewAttachHook` | `ColorDrawable` backgrounds attached earlier are not recolored; plain views with resource entry names containing `shadow`/`fade`/`gradient` are not hidden; RecyclerView fading edges stay enabled. |
 
 #### Constructor-pair rediscovery
 
@@ -347,7 +351,7 @@ Rules implemented in `rewriteConstructors()`:
 grep -R -n --include='*.smali' -A12 '^\.method public onAttachedToWindow()V' /tmp/spotify-<version>/smali*
 ```
 
-`injectViewAttachHooks` only injects into classes that pass `isViewClass()`
+`injectViewAttachHook` only injects into classes that pass `isViewClass()`
 (walks `.super` to `Landroid/view/View;`, excluding Dialog/Activity/Service/Context)
 and that have an actual `onAttachedToWindow()V` with implementation. It prepends:
 
@@ -370,7 +374,9 @@ grep -R -n --include='*.smali' -E 'invoke-(virtual|interface|static|direct)(/ran
 grep -n 'ColorDrawable;->setColor(I)V' /tmp/spotify-callsites.txt
 ```
 
-For a new or changed key, add to `SPOTIFY_WRAPPERS`:
+For a new or changed key, add to the matching feature wrapper map
+(`MONET_WRAPPERS`, `ROUNDY_WRAPPERS`, `ANTI_DETECTION_WRAPPERS`,
+`SCREENSHOT_WRAPPERS`, or `WEB_PLAYER_WRAPPERS`):
 
 - Key: exact `Ldefining/Class;->name(descriptor)return` string as it appears in
   the target smali. Framework static methods have no receiver parameter in the
@@ -449,7 +455,7 @@ surface is rounded. `SpotifyRoundy.onViewAttached` intentionally:
 | --- | --- | --- |
 | `MaterialCardView` constructor callsites → `SpotifyRoundy.afterMaterialCardInit(View)` | `CARD_CONSTRUCTOR_HOOKS` + `injectCardConstructorHooks` | New Material cards start with default radius/clipping; `setRadius` calls may still correct radius when explicitly invoked, but cards are not clipped to outline on creation. |
 | `EncoreCard` constructor callsites → `SpotifyRoundy.afterEncoreCardInit(View)` | same; constant `ENCORE_CARD_CLASS = L.../EncoreCard;` | Spotify's own Encore cards appear square / unclipped; if class moved, update the constant or no callsites match. |
-| Every app `onAttachedToWindow()V` override → `SpotifyRoundy.onViewAttached(View)` | `injectViewAttachHooks` | Container/card/artwork/view-group heuristics never run on attach; many non-card outlines/rounding disappear. |
+| Every app `onAttachedToWindow()V` override → `SpotifyRoundy.onViewAttached(View)` | `injectViewAttachHook` | Container/card/artwork/view-group heuristics never run on attach; many non-card outlines/rounding disappear. |
 | `BottomSheetBehavior.h(CoordinatorLayout, View, I)Z` entry → `SpotifyRoundy.afterBottomSheetChild(Object,Object,View)` | `injectBottomSheetHook` | Bottom sheets keep square top corners and wrong outline clipping. |
 
 Notes on the helper behavior:
@@ -504,7 +510,7 @@ grep -n '^\.super' /tmp/spotify-<version>/smali*/com/spotify/creativeworkplatfor
 If a card/artwork class moved or was renamed, update
 `ARTWORK_VIEW_CONSUMER_CLASS`, `ARTWORK_VIEW_CREATIVE_CLASS`,
 `MATERIAL_CARD_VIEW_CLASS`, or `ENCORE_CARD_CLASS` in `SpotifyPatch.kt`, then
-update the corresponding wrapper keys in `SPOTIFY_WRAPPERS`. Also check the
+update the corresponding wrapper keys in `ROUNDY_WRAPPERS`. Also check the
 `.locals`/register injection in the card constructor hook:
 
 ```smali
@@ -819,8 +825,9 @@ symptom:
      dhp.tpl.groupstickerfix.spotify.SpotifyGuards \
      dhp.tpl.groupstickerfix.spotify.SpotifyHttp
    ```
-5. Verify `SPOTIFY_WRAPPERS` original keys actually appear in the decoded smali
-   and every helper method exists.
+5. Verify the wrapper-map original keys (`MONET_WRAPPERS`, `ROUNDY_WRAPPERS`,
+   `ANTI_DETECTION_WRAPPERS`, `SCREENSHOT_WRAPPERS`, `WEB_PLAYER_WRAPPERS`)
+   actually appear in the decoded smali and every helper method exists.
 6. Compile Kotlin:
    ```bash
    ./gradlew :patches:compileKotlin --no-daemon --console=plain

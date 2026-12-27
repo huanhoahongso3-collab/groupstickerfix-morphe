@@ -35,12 +35,15 @@ private val COLON_HEX_DIGEST = Regex("^([0-9A-Fa-f]{2}:){15,}[0-9A-Fa-f]{2}$")
 @Suppress("unused")
 val spotifyAntiDetectionPatch = bytecodePatch(
     name = "Spotify Anti-Detection (Root / Hook / Integrity Bypass)",
-    description = "Bypasses Spotify/Ravelin root, Xposed/Pine hook, emulator, debugger, ADB, developer-option, code-integrity, install-source and app-signature checks.",
+    description = "Bypasses Spotify/Ravelin root, Xposed/Pine hook, emulator, debugger, ADB, developer-option, code-integrity, install-source and app-signature checks, and guards Xposed class lookups, telemetry DNS, and preference clearing.",
     default = true
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
+    category("Spotify")
+    dependsOn(spotifyRuntimePatch)
 
     execute {
+        applyAntiDetectionCallsiteRewrites()
         patchDeviceProperties()
         patchRootDetector()
         patchInstallSourceAndCodeIntegrity()
