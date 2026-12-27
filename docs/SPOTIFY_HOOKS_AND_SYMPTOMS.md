@@ -32,7 +32,7 @@ Source files referenced throughout:
 
 | Area | File |
 | --- | --- |
-| Patch pipeline, 58 callsite wrappers, constructor/view/HTTP hooks, manifest playback permissions/service/application attributes | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyPatch.kt` |
+| Patch pipeline, 58 callsite wrappers, constructor/view/HTTP hooks, LogoutService entry hook (`Lp/ahj0;->c(Lp/i49;I)V`), manifest playback permissions/service/application attributes | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyPatch.kt` |
 | Ravelin / signature / integrity structural patches | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyAntiDetectionPatch.kt` |
 | Version lock | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/Constants.kt` (`COMPATIBILITY_SPOTIFY`) |
 | Runtime bootstrap, activity/system/network/audio/memory lifecycle, WebView auto-login, volume keys | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyRuntime.java` |
@@ -42,8 +42,8 @@ Source files referenced throughout:
 | Guard wrappers | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyGuards.java` |
 | HTTP AdBlock, Web Playback spoof, logger | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyHttp.java` |
 | Web Player session storage | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyPrefs.java` |
-| WebView login / cookie / device capture, playback-resilience JS/watchdog, configuration-change/host-handoff preservation, renderer probe/recovery | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyWebDialog.java` |
-| Cookie persistence bridge injected by extension | `extensions/spotify/src/main/java/app/morphe/extension/spotify/misc/fix/WebApp.java` |
+| WebView login / per-origin cookie persistence and restore / autofill / logout cleanup / device capture, playback-resilience JS/watchdog, configuration-change/host-handoff preservation, renderer probe/recovery | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyWebDialog.java` |
+| Synchronous WebView session persistence/clear bridge called directly by `SpotifyWebDialog` | `extensions/spotify/src/main/java/app/morphe/extension/spotify/misc/fix/WebApp.java` |
 
 ---
 
@@ -78,14 +78,22 @@ adb logcat -s RevancedXposed:* SpotifyWebDialog:* AndroidRuntime:E
 | `WebPlaybackHook: Failed to decode headers` | Header field no longer uses the expected null-delimited `byte[]` format. |
 | `SpotifyHttp.processAdBlock/processWebPlayback/processNetworkLogger failed` | A reflection field lookup or request mutation failed; stack trace follows. |
 | `MediaSession: Bloccato passaggio a controllo remoto, manteniamo STREAM_MUSIC locale` | MediaSession guard blocked `setPlaybackToRemote()` while Web Playback is enabled. |
-| `dhpOS: No saved cookies, loading login...` | WebView helper started without saved cookies. |
-| `dhpOS: Restored cookies, loading open.spotify.com...` | WebView helper restored saved cookies. |
-| `SpotifyWebDialog: Found sp_dc cookie, passing to WebApp via reflection` | Cookie capture found `sp_dc`. |
+| `dhpOS: No saved cookies, loading login...` | WebView helper started without saved cookies (fresh install or after logout cleared the session). |
+| `dhpOS: Restored cookies, loading <url>` | WebView helper parsed saved per-origin cookies (or a legacy merged string), restored them through `CookieManager.setCookie` callbacks, flushed, and loaded the target URL. |
+| `SpotifyWebDialog: Cookie restore timed out, loading <url>` | One or more `setCookie` callbacks did not return within 4 seconds or the restore generation was invalidated; loading still proceeded after flush to avoid blocking startup. |
+| `SpotifyWebDialog: Failed restoring cookie on <origin>: ...` | `CookieManager.setCookie` threw for one saved cookie; remaining cookies still restored. |
+| `SpotifyWebDialog: Cookie capture failed: ...` | Reading the cookie snapshot or saving `web_cookies` threw; login may work but persistence is degraded. |
+| `SpotifyWebDialog: Saved updated per-origin Spotify web cookies` (`RevancedXposed`) and `Saved Spotify web cookies` (`SpotifyWebDialog`, `WebApp`) | Cookie capture found a changed cookie snapshot with a non-empty `sp_dc` and synchronously persisted the versioned `v2` snapshot under `web_cookies`. |
+| `SpotifyWebDialog: Enabled WebView autofill and password saving` | `configureAutofill` ran for a main or popup WebView: form/password saving, focusability, and API 26+ `IMPORTANT_FOR_AUTOFILL_YES`. |
+| `SpotifyWebDialog: Password/form saving unavailable: ...` / `Autofill unavailable: ...` | A WebSettings/autofill API threw; login still works but Google Password Manager suggestions may be limited. |
+| `SpotifyWebDialog: Native logout detected, clearing WebView session data` | `LogoutService.c(Lp/i49;I)V` entry hook reached `SpotifyWebDialog.onNativeLogout()`. |
+| `Cleared saved Spotify web session data` (`SpotifyWebDialog`, `WebApp`) | `WebApp.clearSession` synchronously removed `web_cookies` and `web_device_id` from `spotify_prefs`. |
+| `SpotifyWebDialog: WebView session cleared after logout` | Logout cleanup finished: active WebView destroyed, cookies removed/flushed, storage/form/auth data cleared, state reset. |
+| `SpotifyWebDialog: Failed clearing WebView cookies/storage/form data: ...` / `Failed clearing web session data` | A logout cleanup API/prefs call threw; inspect the exception detail. |
 | `dhpOS: Captured Device ID: hobs_...` | WebView intercepted `/connect-state/v1/devices/hobs_...` and extracted the Web device ID. |
 | `dhpOS: Captured Token from Java header` | A Bearer token was present on that request. |
 | `SpotifyWebConnect: Successfully saved Web Device ID: ...` | Device ID saved to `spotify_prefs`. |
 | `Web Player Ready` | The WebView flow reached its ready post. |
-| `Saved Spotify web cookies` (`SpotifyWebDialog`) | `WebApp.onCookiesCaptured` persisted `web_cookies` into `spotify_prefs`. |
 | `AdBlock: Sniping Audio Ad -> <url>` | WebView response interception replaced a web audio ad with the silent MP3. |
 | `SpotifyWebDialog: Widevine license rate limited (429 Too Many Requests)` | WebView playback limit diagnostic. |
 | `SpotifyWebDialog: Connect command refused (402 COMMAND_FAILED)` | WebView connect/playback command failure diagnostic. |
@@ -96,7 +104,7 @@ adb logcat -s RevancedXposed:* SpotifyWebDialog:* AndroidRuntime:E
 | `SpotifyWebDialog: Preserving WebView across configuration change` | Old Activity is recreating (rotation/theme/etc.); the live WebView is detached from the old dialog and kept alive instead of destroyed/reloaded. |
 | `SpotifyWebDialog: Migrating WebView playback to resumed Activity` / `Reattaching preserved WebView (...)` | Host Activity handoff detached the live WebView from the destroyed Activity and re-parented it into a fresh 1×1 dialog for the resumed Activity. |
 | `SpotifyWebDialog: WebView detached, waiting for next Activity` / `WebView transfer timed out, stopping playback` | Transfer waiting for a new Activity; if none attaches within 15 seconds, playback stops cleanly and the WebView is destroyed. |
-| `SpotifyWebDialog: Creating WebView (...)` / `dhpOS: Resuming WebView URL ...` | A new WebView was built (initial start or renderer recovery); on renderer recovery the last `https://` URL is resumed instead of always reloading the root. |
+| `SpotifyWebDialog: Creating WebView (...)` / `dhpOS: Resuming WebView URL ...` | A new WebView was built (initial start or renderer recovery); on renderer recovery the last `https://` URL is resumed instead of always reloading the root, and saved cookies are restored before loading either URL. |
 | `SpotifyWebDialog: Renderer lost (<reason>), rebuilding WebView` | Android killed/crashed the WebView renderer (`gone`/`crash`) or a bounded probe timed out (`unresponsive`); the dialog is torn down with locks/service preserved and rebuilt after backoff. |
 | `SpotifyWebDialog: Renderer unresponsive, probing before recovery` / `Renderer responded (...)` / `Renderer probe timed out, scheduling recovery` | API 29+ unresponsive callback ran a 1.5-second JavaScript probe; a response avoids destroying a transiently busy renderer, a timeout schedules recovery. |
 | `SpotifyWebDialog: Recreating WebView after renderer loss` | The scheduled renderer rebuild ran (750 ms initial, capped 4 s backoff for repeated losses within 30 s); cookies/device ID are restored and the last URL is resumed. |
@@ -119,6 +127,9 @@ bootstrap before any feature hook.
 | Web Player selected but headers or device ID not spoofed | HTTP hook + missing captured `web_device_id` + field/header format changes. |
 | Login WebView never opens automatically | MainActivity class check, Web Player patch enable flag injection, lifecycle bootstrap. |
 | Web login does not capture device ID / cookies | `sp_dc` cookie domain/name, `/hobs_` URL interception, MainActivity auto-show. |
+| Restarting Spotify asks for WebView login again despite saved login | Check `Saved updated per-origin Spotify web cookies` / `dhpOS: Restored cookies, loading ...` logs, `dhpOS: Resuming WebView URL ...` on recovery, and `web_cookies` in `spotify_prefs`. If capture never saves, `sp_dc` is missing from `COOKIE_ORIGINS` (`hasAuthCookie`); if restore times out, inspect `CookieManager.setCookie` callbacks/WebView init; if restored session is still rejected, the saved cookies may have been invalidated server-side. |
+| Logout leaves the WebView logged in, or old WebView session returns on next launch | Logout hook target `Lp/ahj0;->c(Lp/i49;I)V` (`injectNativeLogoutHook` fails patch build if missing). Check `Native logout detected, clearing WebView session data` / `Cleared saved Spotify web session data` / `WebView session cleared after logout`. Extension prefs removals are not blocked by the `SharedPreferences.Editor.remove` guard because extension callsites are excluded from rewrites. |
+| Google Password Manager/autofill suggestions do not appear in the login form | Check `Enabled WebView autofill and password saving` and any `Autofill unavailable` warning. The fullscreen login window must clear `FLAG_NOT_FOCUSABLE`, `FLAG_NOT_TOUCH_MODAL`, and `FLAG_ALT_FOCUSABLE_IM`, set `SOFT_INPUT_ADJUST_RESIZE`, and focus the WebView; API 26+ needs `setImportantForAutofill(IMPORTANT_FOR_AUTOFILL_YES)` on main and popup WebViews. |
 | Web Player audio cuts out for seconds after leaving app, opening song picker, switching songs, or during long sessions | WebView background resilience: foreground `mediaPlayback` service, lifecycle/system/network/audio/memory hooks, wake/Wi-Fi locks, 1-second `onResume`/`resumeTimers`/watchdog keepalive, `ResilientWebView`, visibility/blur/freeze/pagehide spoofing, in-page heartbeat, media element tracking/recovery, and `opacity:0` hide CSS. Verify `SpotifyWebDialog` logs for service start, lock acquisition, `Reasserting playback (...)`, transfer, and renderer loss. |
 | Web Player audio randomly mutes while UI still shows Pause | Media watchdog (`resilienceJs`/`watchdogJs`) runs every 1 second (plus a 2-second in-page heartbeat) and restores `muted=false`/`volume=1` on tracked/queried media elements; check page still exposes `[data-testid="control-button-playpause"]` or `navigator.mediaSession.playbackState` so `shouldPlay` can be detected. Stream `error` events trigger a throttled (5 s) `load()` + `play()` retry. |
 | Web Player restarts/reloads or drops audio on rotation/config change or when another Activity opens | Configuration-change/host-handoff path should detach and reattach the live WebView (`Preserving WebView across configuration change` / `Migrating WebView playback to resumed Activity` / `Reattaching preserved WebView`). If no new Activity resumes within 15 s it stops (`WebView transfer timed out, stopping playback`). |
@@ -756,7 +767,17 @@ grep -R -n --include='*.smali' '^\.class.*MainActivity' /tmp/spotify-<version>/s
 | Key | Default | Used by |
 | --- | --- | --- |
 | `web_device_id` | absent | populated by WebView; `SpotifyHttp.processWebPlayback` |
-| `web_cookies` | absent | populated by WebView/WebApp; `SpotifyWebDialog` restore |
+| `web_cookies` | absent | populated by WebView/`WebApp.saveCookies`; `SpotifyWebDialog` restore; removed by `WebApp.clearSession` on native logout |
+
+`web_cookies` is a versioned per-origin cookie snapshot: the string starts with
+`v2\n` followed by repeated `origin\ncookieString\n` pairs for `COOKIE_ORIGINS`
+(`https://open.spotify.com`, `https://accounts.spotify.com`,
+`https://spotify.com`). A legacy single merged `name=value; ...` string is still
+accepted and restored to every `COOKIE_ORIGINS` entry. Snapshots are written
+synchronously with `SharedPreferences.Editor.commit()` through
+`WebApp.saveCookies` only when the snapshot changes and contains a non-empty
+`sp_dc`; `WebApp.clearSession` synchronously removes both `web_cookies` and
+`web_device_id` on native logout. `SpotifyPrefs` caches the prefs instance.
 
 There are no feature toggle keys, no defaults writer, no settings sheet, and no
 `SpotifySettingsDialog`. Selecting patches in Morphe is the only feature
@@ -774,17 +795,19 @@ require app smali callsite rewrites beyond:
    activities whose class name contains `MainActivity`, with no runtime
    preference or settings step.
 2. Extension class `app.morphe.extension.spotify.misc.fix.WebApp` is bundled in
-   `extensions/spotify`; `SpotifyWebDialog.captureCookies` reaches it by
-   reflection (`onCookiesCaptured(String)`), with a direct prefs fallback.
-   There is no app smali invocation to patch for `WebApp`.
+   `extensions/spotify`; `SpotifyWebDialog` calls `WebApp.saveCookies`,
+   `WebApp.clearSession`, and `WebApp.SpotifyContextHolder.get()` directly (no
+   reflection and no app smali invocation to patch for `WebApp`).
 
 Key behaviors and symptoms:
 
 | Behavior | Strings/routes used | Symptom if Spotify/web changes |
 | --- | --- | --- |
 | Create a 1×1 `ResilientWebView` dialog (debugging enabled, app-context WebView, JS/dom storage/cookies/desktop UA, JS bridge `androidBridge`, `RENDERER_PRIORITY_IMPORTANT`, `setOffscreenPreRaster(true)`, API 29+ renderer process client); switches fullscreen for `accounts.spotify.com`/login URLs and back to 1×1 on `open.spotify.com` | `new ResilientWebView(appContext)`, `setRendererPriorityPolicy`, `setOffscreenPreRaster`, `Api29.configureRenderProcessClient`, `showDialog`, `toggleLayout(true/false)` | Dialog appears at wrong size or not at all; inspect `showDialog()`, `toggleLayout`, and lifecycle auto-show condition. `ResilientWebView` forces `onWindowVisibilityChanged`, `onVisibilityChanged`, and `onWindowFocusChanged` to visible/focused values. Renderer may be waived/killed in background if priority/offscreen pre-raster is unavailable. |
-| Restore saved cookies or load login/open.spotify.com | Cookie string stored under `web_cookies`; URLs `https://open.spotify.com`, `https://accounts.spotify.com/login?continue=...` | Log `dhpOS: No saved cookies...` vs `Restored cookies...` tells path. If login page changes URL/markers, update `LOGIN_URL`, `OPEN_SPOTIFY`, UA rules. On renderer recovery log `dhpOS: Resuming WebView URL ...` shows last-URL resume; `lastUrl` must start with `https://`. |
-| Capture Spotify cookies | `CookieManager.getCookie` for `https://open.spotify.com`, `https://accounts.spotify.com`, `https://spotify.com`; requires non-empty `sp_dc` | No `Found sp_dc cookie` log and cookies not saved; inspect whether cookie name/domain changed, update capture URLs/name. Cookies are also flushed on page finish, background, memory pressure, detach, and destroy. |
+| Restore saved cookies or load login/open.spotify.com | Cookie snapshot stored under `web_cookies` (`v2` per-origin pairs or legacy merged string); URLs `https://open.spotify.com`, `https://accounts.spotify.com/login?continue=...` | Log `dhpOS: No saved cookies...` vs `dhpOS: Restored cookies, loading ...` tells path. `restoreSavedCookiesAndLoad` parses the snapshot, issues one `CookieManager.setCookie(origin, part, callback)` per cookie, counts callbacks with an `AtomicInteger`, waits at most 4 seconds (`COOKIE_RESTORE_TIMEOUT_MS`), invalidates stale restores via `cookieRestoreGeneration`/`view != webView`, then `flush()`es before loading; failures log `Cookie restore timed out, loading ...` or `Failed restoring cookie on <origin>`. If login page changes URL/markers, update `LOGIN_URL`, `OPEN_SPOTIFY`, `COOKIE_ORIGINS`, UA rules. On renderer recovery log `dhpOS: Resuming WebView URL ...` shows last-URL resume; `lastUrl` must start with `https://`, and restored cookies load before the resumed URL. |
+| Capture Spotify cookies | `CookieManager.getCookie` for `COOKIE_ORIGINS` (`https://open.spotify.com`, `https://accounts.spotify.com`, `https://spotify.com`); `readCookieSnapshot` builds the `v2\n` per-origin format; requires non-empty `sp_dc` in `hasAuthCookie` and a changed snapshot | No `Saved updated per-origin Spotify web cookies` / `Saved Spotify web cookies` log and `web_cookies` not updated; inspect whether cookie name/domain changed, update `COOKIE_ORIGINS`/`hasAuthCookie`. Snapshots save synchronously via `WebApp.saveCookies` on page start/finish, URL overrides (`doUpdateVisitedHistory`), background, memory pressure, detach/destroy (`flushCookies`), and every 5th keepalive tick. Logs `Cookie capture failed: ...` if capture throws. |
+| Configure Google password autofill | `configureAutofill` on the main WebView in `create` and on popup child WebViews in `onCreateWindow`: `WebSettings.setSaveFormData(true)`, `setSavePassword(true)`, `setFocusable(true)`, `setFocusableInTouchMode(true)`, and API 26+ `setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES)`. Fullscreen login dialog clears `FLAG_NOT_FOCUSABLE`, `FLAG_NOT_TOUCH_MODAL`, `FLAG_ALT_FOCUSABLE_IM`, sets `SOFT_INPUT_ADJUST_RESIZE`, and calls `webView.requestFocus()`. | Logs `Enabled WebView autofill and password saving`; warnings `Password/form saving unavailable: ...` / `Autofill unavailable: ...` if an API throws. If suggestions still don't appear, verify API 26+ autofill flag, window focus flags, and WebView focusability/popup client setup. |
+| Clear WebView session on native logout | LogoutService entry hook `Lp/ahj0;->c(Lp/i49;I)V` injects `SpotifyWebDialog.onNativeLogout()` at method entry (section 8.4). `onNativeLogout` sets `clearingSession`, bumps `cookieRestoreGeneration`, synchronously calls `WebApp.clearSession` to remove `web_cookies`/`web_device_id`, then on main stops/clears main and popup WebViews, calls `destroyNow(false, "native logout")`, `CookieManager.removeAllCookies` + `flush`, `WebStorage.deleteAllData()`, `WebViewDatabase.clearFormData`/`clearHttpAuthUsernamePassword`/`clearUsernamePassword`, and resets `lastCapturedCookieSnapshot`/`lastUrl`/`wasStarted`/`mainFrameFailed`. | Old login survives logout or returns on next launch; inspect `Native logout detected...`, `Cleared saved Spotify web session data`, `Destroying WebView (native logout)`, `WebView session cleared after logout`, and `Failed clearing ...` warnings. Missing LogoutService class/method fails patch compilation with `PatchException` (check `SPOTIFY_LOGOUT_SERVICE_CLASS`/`injectNativeLogoutHook`). |
 | Intercept device ID | URL check `url.contains("/connect-state/v1/devices/hobs_")`; `handleDeviceCapture` looks for marker `/hobs_`, extracts ID, saves `web_device_id`, logs `Captured Device ID` and `Web Player Ready` | Web Player selected but no Web device ID: inspect logged network URLs/traffic; update URL marker/path. Existing `onIdFound` JS bridge can also save an ID if JS calls it. |
 | Capture Bearer token | Request header `Authorization: Bearer ...` on intercepted device URL | `Captured Token from Java header` absent; token is logged only (not persisted). |
 | Inject session/desktop JS and hide page | JS hooks `__morpheSessionHooked`, selector `[data-testid="control-button-playpause"]`, `spoofJs`, `injectHideCss` (`opacity:0` / `pointer-events:none`, not `display:none`, with duplicate style guard `__morphe_hide_css` and `__morphe_hide_dialog_css`) | WebView becomes visible/ugly or playback test logs `[W]play:nf`; update JS selectors/CSS in `SpotifyWebDialog.java`. `display:none` can make Chromium suspend media pipelines, so keep opacity hiding. |
@@ -795,25 +818,33 @@ Key behaviors and symptoms:
 | Foreground playback service | `SpotifyPlaybackService.start()` from `showDialog`/`reassertPlayback`/keepalive; `mediaPlayback` foreground service with low-importance channel `groupstickerfix_web_playback`, ongoing notification `Spotify Web Player` / `Background playback active`; stopped on `destroyNow(false)` and after 30 s idle grace when no WebView is attached (`No WebView after grace period, stopping playback`) | Playback dies when app backgrounded on Android 12+; check manifest `FOREGROUND_SERVICE`/`FOREGROUND_SERVICE_MEDIA_PLAYBACK`/`<service>` and logs `Foreground playback service unavailable`/`Failed to enter foreground`/`Failed to stop foreground playback service`. |
 | Block Web ads/telemetry/assets | `AUDIO_AD_PREFIXES` (`adstudio`, `/ads/`, `/mp3-ad/`), `TELEMETRY_MARKERS`, `EVENT_PATHS`, `BLOCKED_ASSET_EXTENSIONS`, CSS hide | Web audio ads play or telemetry loads; logs `AdBlock: Sniping Audio Ad -> <url>` confirm audio path. Add new markers in Java. |
 | Widevine/connect diagnostics | HTTP 429 on URL containing `widevine-license`; HTTP 402 on URL containing `player/command` | Logs show rate-limit/command refusal; adjust if endpoints change. |
-| Keepalive | Every 1 second calls `WebView.onResume()`, `resumeTimers()`, and evaluates the media watchdog; every 5th tick re-injects `spoofJs`/`resilienceJs` and hide CSS on Spotify pages; every 10th tick re-acquires `PARTIAL_WAKE_LOCK` and `WIFI_MODE_FULL_HIGH_PERF` Wi-Fi lock; foreground service stays running for the WebView lifetime | Web playback stops/idles or gets throttled if keepalive/locks/service are removed; not a smali hook. Lock logs appear when acquired (and reacquired only if released), and are released on clean teardown or 30 s after a background-preserving teardown with no WebView. |
+| Keepalive | Every 1 second calls `WebView.onResume()`, `resumeTimers()`, and evaluates the media watchdog; every 5th tick captures cookies, re-injects `spoofJs`/`resilienceJs`, and hides CSS on Spotify pages; every 10th tick re-acquires `PARTIAL_WAKE_LOCK` and `WIFI_MODE_FULL_HIGH_PERF` Wi-Fi lock; foreground service stays running for the WebView lifetime | Web playback stops/idles or gets throttled if keepalive/locks/service are removed; cookie updates late if 5th-tick capture removed; not a smali hook. Lock logs appear when acquired (and reacquired only if released), and are released on clean teardown or 30 s after a background-preserving teardown with no WebView. |
 
 WebView logcat smoke sequence (fresh login, then next launch):
 
 ```text
 # Fresh login:
+SpotifyWebDialog: Enabled WebView autofill and password saving
 dhpOS: No saved cookies, loading login...
-SpotifyWebDialog: Found sp_dc cookie, passing to WebApp via reflection
+SpotifyWebDialog: Saved updated per-origin Spotify web cookies
 Saved Spotify web cookies                       # tag: SpotifyWebDialog (WebApp)
 dhpOS: Captured Device ID: hobs_...             # after open.spotify.com loads and calls connect-state
 SpotifyWebConnect: Successfully saved Web Device ID: hobs_...
 Web Player Ready
 
 # Later launch with saved cookies:
+SpotifyWebDialog: Enabled WebView autofill and password saving
 SpotifyWebDialog: Acquired playback wake lock
 SpotifyWebDialog: Acquired playback Wi-Fi lock
-dhpOS: Restored cookies, loading open.spotify.com...
+dhpOS: Restored cookies, loading https://open.spotify.com/
 SpotifyRuntime: Activity ready: MainActivity (pkg=com.spotify.music)
 SpotifyWebDialog: Reasserting playback (host resumed)
+
+# Native logout (user-initiated / forced / account switch / login takeover):
+Cleared saved Spotify web session data         # tag: SpotifyWebDialog (WebApp)
+SpotifyWebDialog: Native logout detected, clearing WebView session data
+SpotifyWebDialog: Destroying WebView (native logout)
+SpotifyWebDialog: WebView session cleared after logout
 
 # Rotation / Activity handoff (no reload):
 SpotifyWebDialog: Preserving WebView across configuration change
@@ -830,11 +861,73 @@ SpotifyWebDialog: Recreating WebView after renderer loss
 dhpOS: Resuming WebView URL https://open.spotify.com/...
 ```
 
-If `Found sp_dc` appears but device ID is never captured, the login/cookie part
-works; focus on the `/connect-state/v1/devices/hobs_` request interception and
-the `HttpRequest`/WebView URL changes. If device ID is saved but app HTTP
+If `Saved updated per-origin Spotify web cookies` / `Saved Spotify web cookies`
+appears but device ID is never captured, the login/cookie part works; focus on
+the `/connect-state/v1/devices/hobs_` request interception and the
+`HttpRequest`/WebView URL changes. If device ID is saved but app HTTP
 requests are not spoofed, focus on the `NativeHttpConnection` hook (section 4)
 and `web_device_id` presence.
+
+### 8.4 Native logout clearing (`LogoutService` hook)
+
+Files: `SpotifyPatch.kt` (`SPOTIFY_LOGOUT_SERVICE_CLASS = "Lp/ahj0;"`,
+`injectNativeLogoutHook`, `injectMethodEntryHook`), `SpotifyWebDialog.onNativeLogout()`,
+`WebApp.clearSession`.
+
+- `SpotifyPatch.kt` injects `Ldhp/tpl/groupstickerfix/spotify/SpotifyWebDialog;->onNativeLogout()V`
+  at entry of `Lp/ahj0;->c(Lp/i49;I)V` (`c` takes the logout state enum and an
+  int reason). `Lp/ahj0;` is Spotify's central `LogoutService` class; `p/i49` is
+  its logout-state enum.
+- Current 9.2.14.22 callers reach `c(Lp/i49;I)V` for user-initiated logout,
+  forced/remote logout, account switching, login takeover, and user graduation
+  states (`Lp/i49` fields include `USER_INITIATED`, `FORCED_LOGOUT`,
+  `REMOTE_LOGOUT`, `ACCOUNT_SWITCHING`, `LOGIN_TAKEOVER`, `USER_GRADUATION`).
+  The enum also has `APP_SHUTDOWN`, which `c` handles, though current callers do
+  not invoke `c` with that state.
+- If `Lp/ahj0;`, `c(Lp/i49;I)V`, or the mutable method lookup is missing,
+  `injectMethodEntryHook` throws `PatchException` and fails patch compilation
+  loudly (it does not silently skip). The injection is idempotent if the target
+  call is already present.
+- `onNativeLogout()` runs synchronously on the calling thread for the prefs
+  removal: it sets `clearingSession`, bumps `cookieRestoreGeneration` (cancelling
+  any in-flight cookie restore), and calls `WebApp.clearSession(context)` to
+  remove `web_cookies` and `web_device_id` before any WebView teardown. On the
+  main thread it logs, retries `clearSession` if no context was resolved,
+  stops/clears cache+history on the main and popup WebViews, calls
+  `destroyNow(false, "native logout")` (which skips cookie flush while
+  `clearingSession`, releases playback locks, and stops `SpotifyPlaybackService`),
+  calls `CookieManager.removeAllCookies` + `flush`,
+  `WebStorage.deleteAllData()`, and `WebViewDatabase.clearFormData` /
+  `clearHttpAuthUsernamePassword` / `clearUsernamePassword`, resets
+  `lastCapturedCookieSnapshot`/`lastUrl`/`wasStarted`/`mainFrameFailed`, and
+  clears `clearingSession` in `finally`. The next WebView starts from the saved
+  prefs being absent (login page) unless `hasSession()` finds an existing WebView
+  cookie.
+- Extension prefs calls (`WebApp.clearSession`) are not blocked by the
+  `SharedPreferences.Editor.remove` guard because extension callsites are
+  excluded from the callsite wrappers.
+
+Symptoms when stale: native logout leaves the WebView logged in, the next launch
+restores the old session, or the old WebView keeps playing after logout.
+
+Rediscovery commands:
+
+```bash
+# Find the LogoutService class and its state-change method callers.
+grep -R -n --include='*.smali' 'LogoutNonAuth' /tmp/spotify-<version>/smali* | head
+grep -R -n --include='*.smali' 'Lp/ahj0;->c(Lp/i49;I)V' /tmp/spotify-<version>/smali* | head -20
+find /tmp/spotify-<version>/smali* -path '*/p/i49.smali' \
+  -exec grep -n 'const-string' {} \;
+
+# Confirm the target method still exists in the service class.
+find /tmp/spotify-<version>/smali* -path '*/p/ahj0.smali' \
+  -exec grep -n '^\.method.*c(Lp/i49;I)V' {} \;
+```
+
+If the class or method signature is renamed, update
+`SPOTIFY_LOGOUT_SERVICE_CLASS`/`injectNativeLogoutHook` in `SpotifyPatch.kt` and
+re-add/update `SPOTIFY_WEB_DIALOG_CLASS`, then rebuild and verify the three
+logout log lines above.
 
 ---
 
@@ -895,12 +988,27 @@ symptom:
      dhp.tpl.groupstickerfix.spotify.SpotifyMonet \
      dhp.tpl.groupstickerfix.spotify.SpotifyRoundy \
      dhp.tpl.groupstickerfix.spotify.SpotifyGuards \
-     dhp.tpl.groupstickerfix.spotify.SpotifyHttp
+     dhp.tpl.groupstickerfix.spotify.SpotifyHttp \
+     dhp.tpl.groupstickerfix.spotify.SpotifyWebDialog \
+     dhp.tpl.groupstickerfix.spotify.SpotifyPrefs \
+     app.morphe.extension.spotify.misc.fix.WebApp
    ```
 5. Verify the wrapper-map original keys (`MONET_WRAPPERS`, `ROUNDY_WRAPPERS`,
    `ANTI_DETECTION_WRAPPERS`, `SCREENSHOT_WRAPPERS`, `WEB_PLAYER_WRAPPERS`)
    actually appear in the decoded smali and every helper method exists.
-6. Compile Kotlin:
+6. Re-verify the WebView login/logout hooks against the new APK:
+   - `SPOTIFY_LOGOUT_SERVICE_CLASS` (`Lp/ahj0;`) and
+     `c(Lp/i49;I)V` still exist in decoded smali (see section 8.4; missing
+     target fails patch compilation).
+   - `LOGIN_URL`, `OPEN_SPOTIFY`, `COOKIE_ORIGINS`, and `hasAuthCookie` (`sp_dc`)
+     still match the login/cookie domains and names.
+   - `SpotifyWebDialog`/`WebApp` descriptors match the extension Java; no
+     `WebApp` reflection bridge is needed (direct calls).
+   - Autofill flags (`setSaveFormData`/`setSavePassword`/
+     `IMPORTANT_FOR_AUTOFILL_YES`) and fullscreen focus flags still allow
+     Google Password Manager suggestions; `onNativeLogout` still clears
+     `web_cookies`/`web_device_id` plus cookies/storage/form data.
+7. Compile Kotlin:
    ```bash
    ./gradlew :patches:compileKotlin --no-daemon --console=plain
    ```
@@ -908,9 +1016,9 @@ symptom:
    ```bash
    ./gradlew :patches:buildAndroid --no-daemon --console=plain
    ```
-7. Update `COMPATIBILITY_SPOTIFY` (`Constants.kt`) target version/description if
+8. Update `COMPATIBILITY_SPOTIFY` (`Constants.kt`) target version/description if
    porting to a new Spotify version. Keep `extensions/extension` untouched.
-8. Test the built `.mpp` on a clean target APK/device; use
+9. Test the built `.mpp` on a clean target APK/device; use
    `adb logcat -s RevancedXposed:* SpotifyWebDialog:* AndroidRuntime:E` and the
    symptom checks. Keep temporary APKs, decoded trees, SDKs, caches, and build
    outputs out of git/clean them up after verification.

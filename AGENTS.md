@@ -24,6 +24,7 @@ Read this file before changing code, workflows, or release metadata.
 - **`Spotify Runtime` is mandatory and non-deselectable** in Morphe Manager (`availability { PatchAvailability.REQUIRED }`). Every other Spotify patch depends on it. Never make it optional or deselectable.
 - Selected Spotify patches run unconditionally. Do not reintroduce runtime settings dialogs/toggles for Spotify features. `spotify_prefs` stores only Web Player session data (cookies and device ID).
 - Preserve WebView playback resilience: foreground `mediaPlayback` service, wake/Wi-Fi locks, `ResilientWebView`, visibility/focus forcing, JS media/visibility watchdog, lifecycle/system/network/audio/memory/audio-route hooks, config-change and host-handoff WebView preservation, renderer probe/backoff recovery, last-URL resume, and main-frame error recovery.
+- Preserve WebView session behavior: versioned per-origin cookie snapshot persistence/restore (`web_cookies`, with legacy merged-string fallback) so app restarts stay logged in, Google password autofill/focus flags in the login and popup WebViews, and automatic WebView session clearing on native logout via the `Lp/ahj0;->c(Lp/i49;I)V` LogoutService entry hook (`SpotifyWebDialog.onNativeLogout`, removing `web_cookies` and `web_device_id` plus cookies/storage/form data).
 - The shared runtime resource patch must keep the required permissions, `SpotifyPlaybackService` manifest entry (`foregroundServiceType="mediaPlayback"`), and `largeHeap`/`hardwareAccelerated` application flags.
 
 ## Build and validation constraints

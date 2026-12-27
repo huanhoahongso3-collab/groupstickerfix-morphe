@@ -25,6 +25,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -36,25 +37,29 @@ import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.WebViewDatabase;
 import android.webkit.WebViewRenderProcess;
 import android.webkit.WebViewRenderProcessClient;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import app.morphe.extension.spotify.misc.fix.WebApp;
 
 /** Combined Spotify web-player session helper for the upgraded WebView flow. */
 public final class SpotifyWebDialog {
@@ -64,6 +69,13 @@ public final class SpotifyWebDialog {
     private static final String OPEN_SPOTIFY_SLASH = "https://open.spotify.com/";
     private static final String LOGIN_URL =
             "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F&allow_password=1";
+    private static final String COOKIE_SNAPSHOT_HEADER = "v2\n";
+    private static final String[] COOKIE_ORIGINS = {
+            OPEN_SPOTIFY,
+            "https://accounts.spotify.com",
+            "https://spotify.com"
+    };
+    private static final long COOKIE_RESTORE_TIMEOUT_MS = 4000L;
 
     private static final String AD_MP3_BASE64 =
             "SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU5LjI3LjEwMAAAAAAAAAAAAAAA/+NAwAAAAAAAAAAAAEluZm8AAAAPAAAAFgAACcsAHx8fHyoqKioqNTU1NT8/Pz8/SkpKSlVVVVVVX19fX2pqampqdXV1dX9/f39/ioqKipWVlZWVn5+fn5+qqqqqtbW1tbW/v7+/ysrKysrV1dXV39/f39/q6urq9fX19fX/////AAAAAExhdmM1OS4zNwAAAAAAAAAAAAAAACQELwAAAAAAAAnLdlkTZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/jIMQAAAADSAAAAABMQU1FMy4xMDBVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV/+MixFsAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV/+MgxKQAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/4yLEowAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/4yDEpAAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/jIsSjAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/jIMSkAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV/+MixKMAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV/+MgxKQAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/4yLEowAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/4yDEpAAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/jIsSjAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf";
@@ -102,6 +114,9 @@ public final class SpotifyWebDialog {
                 if (keepaliveTicks % 10 == 0) {
                     acquirePlaybackLocks(lockContext);
                 }
+                if (keepaliveTicks % 5 == 0) {
+                    captureCookies(lockContext);
+                }
                 try {
                     view.onResume();
                 } catch (Throwable ignored) {}
@@ -130,7 +145,9 @@ public final class SpotifyWebDialog {
     private static volatile Activity ownerActivity;
     private static final List<WebView> CHILD_WEBVIEWS = new ArrayList<>();
     private static volatile String lastUrl = "";
-    private static volatile boolean cookiePassed;
+    private static volatile String lastCapturedCookieSnapshot;
+    private static volatile boolean clearingSession;
+    private static volatile int cookieRestoreGeneration;
     private static volatile PowerManager.WakeLock wakeLock;
     private static volatile WifiManager.WifiLock wifiLock;
     private static volatile boolean wasStarted;
@@ -499,15 +516,104 @@ public final class SpotifyWebDialog {
     private static void flushCookies(Context context) {
         if (context == null) return;
         try {
-            captureCookies(context);
+            if (!clearingSession) captureCookies(context);
             CookieManager.getInstance().flush();
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Called from Spotify's central LogoutService when the native session logs out.
+     * Synchronously wipes saved WebView session data, the WebView cookie/storage/form state,
+     * and tears down any active playback WebView; the next WebView starts at the login page.
+     */
+    @SuppressWarnings("deprecation")
+    public static void onNativeLogout() {
+        final Context context = resolveAppContext();
+        clearingSession = true;
+        cookieRestoreGeneration++;
+        if (context != null) {
+            WebApp.clearSession(context);
+        }
+        runOnMain(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Log.i(LOG_TAG, "SpotifyWebDialog: Native logout detected, clearing WebView session data");
+                    Context ctx = context != null ? context : resolveAppContext();
+                    if (ctx != null && context == null) {
+                        WebApp.clearSession(ctx);
+                    }
+                    WebView mainView = webView;
+                    if (mainView != null) {
+                        try {
+                            mainView.stopLoading();
+                            mainView.clearCache(true);
+                            mainView.clearHistory();
+                        } catch (Throwable ignored) {}
+                    }
+                    List<WebView> children;
+                    synchronized (CHILD_WEBVIEWS) {
+                        children = new ArrayList<>(CHILD_WEBVIEWS);
+                    }
+                    for (WebView child : children) {
+                        if (child == null) continue;
+                        try {
+                            child.stopLoading();
+                            child.clearCache(true);
+                            child.clearHistory();
+                        } catch (Throwable ignored) {}
+                    }
+                    destroyNow(false, "native logout");
+                    try {
+                        CookieManager manager = CookieManager.getInstance();
+                        manager.removeAllCookies(null);
+                        manager.flush();
+                    } catch (Throwable t) {
+                        Log.w(LOG_TAG, "SpotifyWebDialog: Failed clearing WebView cookies: " + t.getMessage());
+                    }
+                    try {
+                        WebStorage.getInstance().deleteAllData();
+                    } catch (Throwable t) {
+                        Log.w(LOG_TAG, "SpotifyWebDialog: Failed clearing WebView storage: " + t.getMessage());
+                    }
+                    if (ctx != null) {
+                        try {
+                            WebViewDatabase database = WebViewDatabase.getInstance(ctx);
+                            database.clearFormData();
+                            database.clearHttpAuthUsernamePassword();
+                            database.clearUsernamePassword();
+                        } catch (Throwable t) {
+                            Log.w(LOG_TAG, "SpotifyWebDialog: Failed clearing WebView form data: " + t.getMessage());
+                        }
+                    }
+                    lastCapturedCookieSnapshot = null;
+                    lastUrl = "";
+                    wasStarted = false;
+                    mainFrameFailed = false;
+                    Log.i(LOG_TAG, "SpotifyWebDialog: WebView session cleared after logout");
+                } finally {
+                    clearingSession = false;
+                }
+            }
+        });
+    }
+
+    private static Context resolveAppContext() {
+        Context context = SpotifyRuntime.getContext();
+        if (context != null) return context;
+        try {
+            context = WebApp.SpotifyContextHolder.get();
+            if (context != null) return context;
+        } catch (Throwable ignored) {}
+        Activity activity = ownerActivity;
+        if (activity != null) return activity.getApplicationContext();
+        return null;
     }
 
     private static void destroyNow(boolean keepBackground, String reason) {
         Log.i(LOG_TAG, "SpotifyWebDialog: Destroying WebView (" + reason + ")");
         WebView mainView = webView;
-        if (mainView != null) {
+        if (mainView != null && !clearingSession) {
             flushCookies(mainView.getContext());
         }
         Dialog current = dialog;
@@ -763,7 +869,6 @@ public final class SpotifyWebDialog {
         rendererRebuildScheduled = false;
         rendererRebuildActivity = null;
         rendererProbeInFlight = false;
-        cookiePassed = false;
         mainFrameFailed = false;
         keepaliveTicks = 0;
         wasStarted = true;
@@ -824,6 +929,7 @@ public final class SpotifyWebDialog {
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setSupportMultipleWindows(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        configureAutofill(view);
         view.addJavascriptInterface(new WebBridge(appContext), "androidBridge");
         view.setWebChromeClient(new ChromeClient(appContext));
         view.setWebViewClient(new Client(appContext));
@@ -838,35 +944,181 @@ public final class SpotifyWebDialog {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (!showDialog(activity, root, progress, view, appContext)) return;
 
+        String saved = SpotifyPrefs.get(activity).getString(SpotifyPrefs.KEY_WEB_COOKIES, null);
         if (!resumeUrl.isEmpty()) {
             Log.i(LOG_TAG, "dhpOS: Resuming WebView URL " + resumeUrl);
-            applyUserAgent(view, resumeUrl);
-            view.loadUrl(resumeUrl);
+            restoreSavedCookiesAndLoad(view, saved, resumeUrl);
             return;
         }
 
-        String saved = SpotifyPrefs.get(activity).getString(SpotifyPrefs.KEY_WEB_COOKIES, null);
         if (saved == null || saved.isEmpty()) {
             Log.i(LOG_TAG, "dhpOS: No saved cookies, loading login...");
             if (hasSession()) {
-                applyUserAgent(view, OPEN_SPOTIFY_SLASH);
-                view.loadUrl(OPEN_SPOTIFY_SLASH);
+                loadWebViewUrl(view, OPEN_SPOTIFY_SLASH);
             } else {
-                applyUserAgent(view, LOGIN_URL);
-                view.loadUrl(LOGIN_URL);
+                loadWebViewUrl(view, LOGIN_URL);
             }
             return;
         }
-        CookieManager cookieManager = CookieManager.getInstance();
-        for (String part : saved.split(";")) {
-            if (!part.trim().isEmpty()) {
-                cookieManager.setCookie(OPEN_SPOTIFY, part.trim());
+        restoreSavedCookiesAndLoad(view, saved, OPEN_SPOTIFY_SLASH);
+    }
+
+    private static void loadWebViewUrl(WebView view, String url) {
+        if (view == null || url == null || url.isEmpty()) return;
+        applyUserAgent(view, url);
+        view.loadUrl(url);
+    }
+
+    private static void restoreSavedCookiesAndLoad(
+            final WebView view, final String saved, final String targetUrl
+    ) {
+        if (view == null) return;
+        final String urlToLoad = targetUrl == null || targetUrl.isEmpty()
+                ? OPEN_SPOTIFY_SLASH : targetUrl;
+        final LinkedHashMap<String, LinkedHashSet<String>> grouped = parseSavedCookies(saved);
+        int total = 0;
+        for (LinkedHashSet<String> parts : grouped.values()) total += parts.size();
+        if (total == 0) {
+            loadWebViewUrl(view, urlToLoad);
+            return;
+        }
+        final CookieManager manager = CookieManager.getInstance();
+        manager.setAcceptCookie(true);
+        final int generation = ++cookieRestoreGeneration;
+        final AtomicInteger remaining = new AtomicInteger(total);
+        final AtomicBoolean loaded = new AtomicBoolean(false);
+        final Runnable finish = new Runnable() {
+            @Override
+            public void run() {
+                if (!loaded.compareAndSet(false, true)) return;
+                if (generation != cookieRestoreGeneration) return;
+                if (view != webView) return;
+                try {
+                    manager.flush();
+                } catch (Throwable ignored) {}
+                Log.i(LOG_TAG, "dhpOS: Restored cookies, loading " + urlToLoad);
+                loadWebViewUrl(view, urlToLoad);
+            }
+        };
+        MAIN_HANDLER.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (loaded.get()) return;
+                Log.w(LOG_TAG, "SpotifyWebDialog: Cookie restore timed out, loading " + urlToLoad);
+                runOnMain(finish);
+            }
+        }, COOKIE_RESTORE_TIMEOUT_MS);
+        for (Map.Entry<String, LinkedHashSet<String>> entry : grouped.entrySet()) {
+            for (String part : entry.getValue()) {
+                boolean issued = false;
+                try {
+                    manager.setCookie(entry.getKey(), part, new ValueCallback<Boolean>() {
+                        @Override
+                        public void onReceiveValue(Boolean value) {
+                            if (remaining.decrementAndGet() <= 0) runOnMain(finish);
+                        }
+                    });
+                    issued = true;
+                } catch (Throwable t) {
+                    Log.w(LOG_TAG, "SpotifyWebDialog: Failed restoring cookie on "
+                            + entry.getKey() + ": " + t.getMessage());
+                }
+                if (!issued && remaining.decrementAndGet() <= 0) {
+                    runOnMain(finish);
+                }
             }
         }
-        cookieManager.flush();
-        Log.i(LOG_TAG, "dhpOS: Restored cookies, loading open.spotify.com...");
-        applyUserAgent(view, OPEN_SPOTIFY_SLASH);
-        view.loadUrl(OPEN_SPOTIFY_SLASH);
+    }
+
+    private static LinkedHashMap<String, LinkedHashSet<String>> parseSavedCookies(String saved) {
+        LinkedHashMap<String, LinkedHashSet<String>> result = new LinkedHashMap<>();
+        if (saved == null || saved.isEmpty()) return result;
+        if (saved.startsWith(COOKIE_SNAPSHOT_HEADER)) {
+            String body = saved.substring(COOKIE_SNAPSHOT_HEADER.length());
+            String[] lines = body.split("\n", -1);
+            for (int index = 0; index + 1 < lines.length; index += 2) {
+                String origin = lines[index].trim();
+                String cookie = lines[index + 1].trim();
+                if (origin.isEmpty() || cookie.isEmpty()) continue;
+                if (!isSupportedCookieOrigin(origin)) continue;
+                addCookieParts(result, origin, cookie);
+            }
+            return result;
+        }
+        // Legacy format: one merged "name=value; name=value" string.
+        for (String origin : COOKIE_ORIGINS) {
+            addCookieParts(result, origin, saved);
+        }
+        return result;
+    }
+
+    private static boolean isSupportedCookieOrigin(String origin) {
+        String host = host(origin);
+        return host.equals("open.spotify.com")
+                || host.equals("accounts.spotify.com")
+                || endsWithDomain(host, "spotify.com");
+    }
+
+    private static void addCookieParts(
+            LinkedHashMap<String, LinkedHashSet<String>> target,
+            String origin,
+            String cookie
+    ) {
+        if (cookie == null || cookie.isEmpty()) return;
+        LinkedHashSet<String> parts = target.get(origin);
+        if (parts == null) {
+            parts = new LinkedHashSet<>();
+            target.put(origin, parts);
+        }
+        for (String raw : cookie.split(";")) {
+            String part = raw.trim();
+            if (part.isEmpty()) continue;
+            int eq = part.indexOf('=');
+            if (eq <= 0) continue;
+            parts.add(part);
+        }
+    }
+
+    private static String readCookieSnapshot(CookieManager manager) {
+        StringBuilder builder = new StringBuilder(COOKIE_SNAPSHOT_HEADER);
+        boolean any = false;
+        for (String origin : COOKIE_ORIGINS) {
+            String cookie;
+            try {
+                cookie = manager.getCookie(origin);
+            } catch (Throwable ignored) {
+                continue;
+            }
+            if (cookie == null) continue;
+            cookie = cookie.replace('\r', ' ').replace('\n', ' ').trim();
+            if (cookie.isEmpty()) continue;
+            builder.append(origin).append('\n').append(cookie).append('\n');
+            any = true;
+        }
+        return any ? builder.toString() : "";
+    }
+
+    @SuppressWarnings("deprecation")
+    @SuppressLint("NewApi")
+    private static void configureAutofill(WebView view) {
+        if (view == null) return;
+        try {
+            WebSettings settings = view.getSettings();
+            settings.setSaveFormData(true);
+            settings.setSavePassword(true);
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "SpotifyWebDialog: Password/form saving unavailable: " + t.getMessage());
+        }
+        view.setFocusable(true);
+        view.setFocusableInTouchMode(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                view.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+            } catch (Throwable t) {
+                Log.w(LOG_TAG, "SpotifyWebDialog: Autofill unavailable: " + t.getMessage());
+            }
+        }
+        Log.i(LOG_TAG, "SpotifyWebDialog: Enabled WebView autofill and password saving");
     }
 
     private static boolean showDialog(
@@ -885,6 +1137,7 @@ public final class SpotifyWebDialog {
             window.addFlags(16777216);
             window.setFlags(32, 32);
             window.setFlags(8, 8);
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.setDimAmount(0f);
         }
@@ -951,16 +1204,24 @@ public final class SpotifyWebDialog {
                         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT);
                         window.setGravity(Gravity.CENTER);
-                        window.clearFlags(8);
-                        window.clearFlags(32);
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+                        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                                | WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED);
                         window.setBackgroundDrawable(new ColorDrawable(Color.BLACK));
                         if (root != null) root.setBackgroundColor(Color.BLACK);
                         if (progress != null) progress.setVisibility(View.VISIBLE);
+                        WebView view = webView;
+                        if (view != null) {
+                            view.requestFocus();
+                        }
                     } else {
                         window.setLayout(1, 1);
                         window.setGravity(8388659);
                         window.setFlags(8, 8);
                         window.setFlags(32, 32);
+                        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
                         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
                         if (root != null) root.setBackgroundColor(Color.TRANSPARENT);
                         if (progress != null) progress.setVisibility(View.GONE);
@@ -978,65 +1239,42 @@ public final class SpotifyWebDialog {
     }
 
     private static void captureCookies(final Context context) {
-        if (context == null || cookiePassed) return;
+        if (context == null || clearingSession) return;
         try {
             CookieManager manager = CookieManager.getInstance();
-            String[] urls = {
-                    OPEN_SPOTIFY,
-                    "https://accounts.spotify.com",
-                    "https://spotify.com"
-            };
-            LinkedHashMap<String, String> map = new LinkedHashMap<>();
-            for (String url : urls) {
-                String cookie = manager.getCookie(url);
-                if (cookie == null) continue;
-                for (String part : cookie.split(";")) {
-                    int eq = part.indexOf('=');
-                    if (eq <= 0) continue;
-                    String key = part.substring(0, eq).trim();
-                    String value = part.substring(eq + 1).trim();
-                    if (!key.isEmpty()) map.put(key, value);
-                }
+            String snapshot = readCookieSnapshot(manager);
+            if (snapshot.isEmpty() || !hasAuthCookie(snapshot)) return;
+            Context appContext = context.getApplicationContext();
+            if (appContext == null) appContext = context;
+            SharedPreferences prefs = SpotifyPrefs.get(appContext);
+            String existing = prefs.getString(SpotifyPrefs.KEY_WEB_COOKIES, null);
+            if (snapshot.equals(existing)) {
+                lastCapturedCookieSnapshot = snapshot;
+                return;
             }
-            String spDc = map.get("sp_dc");
-            if (spDc == null) spDc = "";
-            if (!spDc.isEmpty() && !cookiePassed) {
-                cookiePassed = true;
-                StringBuilder joined = new StringBuilder();
-                boolean first = true;
-                for (Map.Entry<String, String> entry : map.entrySet()) {
-                    if (!first) joined.append("; ");
-                    first = false;
-                    joined.append(entry.getKey()).append('=').append(entry.getValue());
-                }
-                final String cookieString = joined.toString();
-                Log.i(LOG_TAG, "SpotifyWebDialog: Found sp_dc cookie, passing to WebApp via reflection");
-                final Context appContext = context.getApplicationContext();
-                Thread thread = new Thread(new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            Class<?> webApp = Class.forName(
-                                    "app.morphe.extension.spotify.misc.fix.WebApp");
-                            Method method = webApp.getDeclaredMethod(
-                                    "onCookiesCaptured", String.class);
-                            method.setAccessible(true);
-                            method.invoke(null, cookieString);
-                        } catch (Throwable t) {
-                            Log.w(LOG_TAG, "SpotifyWebDialog: Failed to call WebApp.onCookiesCaptured via reflection: "
-                                    + t.getMessage());
-                            try {
-                                SharedPreferences prefs = SpotifyPrefs.get(appContext);
-                                prefs.edit().putString(SpotifyPrefs.KEY_WEB_COOKIES, cookieString).commit();
-                            } catch (Throwable ignored) {}
-                        }
-                    }
-                }, "SpotifyCookieCapture");
-                thread.start();
+            if (snapshot.equals(lastCapturedCookieSnapshot)) return;
+            if (WebApp.saveCookies(appContext, snapshot)) {
+                lastCapturedCookieSnapshot = snapshot;
+                Log.i(LOG_TAG, "SpotifyWebDialog: Saved updated per-origin Spotify web cookies");
             }
         } catch (Throwable t) {
             Log.w(LOG_TAG, "SpotifyWebDialog: Cookie capture failed: " + t.getMessage());
         }
+    }
+
+    private static boolean hasAuthCookie(String snapshot) {
+        if (snapshot == null || snapshot.isEmpty()) return false;
+        for (String line : snapshot.split("\n")) {
+            for (String part : line.split(";")) {
+                int eq = part.indexOf('=');
+                if (eq <= 0) continue;
+                if ("sp_dc".equals(part.substring(0, eq).trim())) {
+                    String value = part.substring(eq + 1).trim();
+                    if (!value.isEmpty()) return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean hasSession() {
@@ -1434,6 +1672,7 @@ public final class SpotifyWebDialog {
     }
 
     private static void handleDeviceCapture(Context context, WebResourceRequest request, String url) {
+        if (clearingSession) return;
         int marker = url.indexOf("/hobs_");
         if (marker < 0) return;
         String rest = url.substring(marker + "/hobs_".length());
@@ -1634,6 +1873,7 @@ public final class SpotifyWebDialog {
 
         @JavascriptInterface
         public void onIdFound(String raw) {
+            if (clearingSession) return;
             String id = raw == null ? "" : raw.replace("\"", "");
             try {
                 SharedPreferences.Editor editor = SpotifyPrefs.get(context).edit();
@@ -1676,6 +1916,7 @@ public final class SpotifyWebDialog {
             childSettings.setUserAgentString(desktopUserAgent());
             childSettings.setSupportMultipleWindows(true);
             childSettings.setJavaScriptCanOpenWindowsAutomatically(true);
+            configureAutofill(child);
             CookieManager cookies = CookieManager.getInstance();
             cookies.setAcceptCookie(true);
             cookies.setAcceptThirdPartyCookies(child, true);

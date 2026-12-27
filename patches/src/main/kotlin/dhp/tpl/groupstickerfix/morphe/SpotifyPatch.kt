@@ -32,6 +32,9 @@ private const val SPOTIFY_GUARDS_CLASS = "Ldhp/tpl/groupstickerfix/spotify/Spoti
 private const val SPOTIFY_HTTP_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyHttp;"
 private const val SPOTIFY_COLOR_DRAWABLE_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyColorDrawable;"
 private const val SPOTIFY_PORTER_DUFF_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyPorterDuffColorFilter;"
+private const val SPOTIFY_WEB_DIALOG_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyWebDialog;"
+
+private const val SPOTIFY_LOGOUT_SERVICE_CLASS = "Lp/ahj0;"
 
 private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
 private const val SPOTIFY_PLAYBACK_SERVICE_CLASS =
@@ -467,7 +470,7 @@ val spotifyAdBlockPatch = bytecodePatch(
 @Suppress("unused")
 val spotifyWebPlayerPatch = bytecodePatch(
     name = "Spotify Web Player",
-    description = "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests, keeps playback volume local, automatically opens the WebView login at startup, and keeps WebView playback alive across app/system switches with a media foreground service, wake/Wi-Fi locks, visibility-proof WebView subclass, JS visibility/focus/blur spoofing, media watchdog recovery, system/network/audio hooks, activity handoff, configuration-change preservation, and renderer recovery.",
+    description = "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests, keeps playback volume local, automatically opens the WebView login at startup, persists/restores per-origin WebView login cookies across app restarts, enables Google password autofill in the login WebView, clears all saved WebView login data automatically when Spotify logs out, and keeps WebView playback alive across app/system switches with a media foreground service, wake/Wi-Fi locks, visibility-proof WebView subclass, JS visibility/focus/blur spoofing, media watchdog recovery, system/network/audio hooks, activity handoff, configuration-change preservation, and renderer recovery.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
@@ -478,6 +481,7 @@ val spotifyWebPlayerPatch = bytecodePatch(
         applyCallsiteRewrites(WEB_PLAYER_WRAPPERS)
         injectApplicationCall("${SPOTIFY_RUNTIME_CLASS}->enableWebPlayer()V", includeContext = false)
         injectNativeHttpHook("processWebPlayback", returnsBoolean = false)
+        injectNativeLogoutHook()
     }
 }
 
@@ -980,6 +984,42 @@ private fun BytecodePatchContext.injectBottomSheetHook() {
     val method = mutableClass.mutableMethodFor(original) ?: return
     val target = "${SPOTIFY_ROUNDY_CLASS}->afterBottomSheetChild(Ljava/lang/Object;Ljava/lang/Object;${VIEW_DESCRIPTOR})V"
     method.addInstructions(0, staticInvokeText(listOf(registers[0], registers[1], registers[2]), target))
+}
+
+private fun BytecodePatchContext.injectNativeLogoutHook() {
+    injectMethodEntryHook(
+        className = SPOTIFY_LOGOUT_SERVICE_CLASS,
+        methodName = "c",
+        returnType = "V",
+        params = listOf("Lp/i49;", "I"),
+        target = "${SPOTIFY_WEB_DIALOG_CLASS}->onNativeLogout()V",
+    )
+}
+
+private fun BytecodePatchContext.injectMethodEntryHook(
+    className: String,
+    methodName: String,
+    returnType: String,
+    params: List<String>,
+    target: String,
+) {
+    val classDef = classDefByOrNull(className) ?: throw PatchException(
+        "Could not find Spotify logout service class $className; " +
+            "rediscover it and update SPOTIFY_LOGOUT_SERVICE_CLASS"
+    )
+    val original = classDef.methods.firstOrNull { method ->
+        methodSignatureMatches(method, methodName, returnType, params) &&
+            method.instructionsOrNull != null
+    } ?: throw PatchException(
+        "Could not find Spotify logout service method " +
+            "$className->$methodName(${params.joinToString("")})$returnType"
+    )
+    if (methodContainsInvoke(original, target)) return
+    val mutableClass = mutableClassDefBy(classDef)
+    val method = mutableClass.mutableMethodFor(original) ?: throw PatchException(
+        "Could not rewrite Spotify logout service method $className->$methodName"
+    )
+    method.addInstructions(0, staticInvokeText(emptyList(), target))
 }
 
 private fun BytecodePatchContext.injectNativeHttpHook(
