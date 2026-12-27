@@ -1,7 +1,6 @@
 package dhp.tpl.groupstickerfix.spotify;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
@@ -28,43 +27,61 @@ public final class SpotifyHttp {
 
     private SpotifyHttp() {}
 
-    /**
-     * Called on entry to NativeHttpConnection.send. Returns true when the request was
-     * blocked and the caller must return immediately.
-     */
-    public static boolean processRequest(Object request, Object options) {
+    /** Called on entry to NativeHttpConnection.send when the AdBlock patch is selected. */
+    public static boolean processAdBlock(Object request, Object options) {
         if (request == null) return false;
         try {
-            Context context = SpotifyRuntime.getContext();
-            Field urlField = findField(request.getClass(), "url");
-            String url = asString(urlField.get(request));
-            if (url == null) return false;
-
-            SharedPreferences prefs = context != null ? SpotifyPrefs.get(context) : null;
-            if (prefs != null && prefs.getBoolean(SpotifyPrefs.KEY_ADBLOCK, true)
-                    && isAdUrl(url)) {
+            String url = readUrl(request);
+            if (url != null && isAdUrl(url)) {
                 Log.i(TAG, "AdBlocker: Blocked -> " + url);
                 return true;
             }
+        } catch (Throwable t) {
+            Log.w(TAG, "SpotifyHttp.processAdBlock failed", t);
+        }
+        return false;
+    }
 
-            if (prefs != null && prefs.getBoolean(SpotifyPrefs.KEY_WEB_PLAYBACK, false)) {
-                String deviceId = prefs.getString(SpotifyPrefs.KEY_WEB_DEVICE_ID, null);
-                if (deviceId != null
-                        && (containsIgnoreCase(url, "spclient.spotify.com")
-                        || containsIgnoreCase(url, "spclient.wg.spotify.com")
-                        || containsIgnoreCase(url, "track-playback"))
-                        && !containsIgnoreCase(url, "/offline/")) {
-                    applyWebPlayback(request, urlField, url, deviceId, prefs);
-                }
+    /** Called on entry to NativeHttpConnection.send when the Web Player patch is selected. */
+    public static void processWebPlayback(Object request, Object options) {
+        if (request == null) return;
+        try {
+            Context context = SpotifyRuntime.getContext();
+            if (context == null) return;
+            String deviceId = SpotifyPrefs.get(context)
+                    .getString(SpotifyPrefs.KEY_WEB_DEVICE_ID, null);
+            if (deviceId == null || deviceId.isEmpty()) return;
+
+            Field urlField = findField(request.getClass(), "url");
+            String url = asString(urlField.get(request));
+            if (url == null) return;
+            if ((containsIgnoreCase(url, "spclient.spotify.com")
+                    || containsIgnoreCase(url, "spclient.wg.spotify.com")
+                    || containsIgnoreCase(url, "track-playback"))
+                    && !containsIgnoreCase(url, "/offline/")) {
+                applyWebPlayback(request, urlField, url, deviceId);
             }
+        } catch (Throwable t) {
+            Log.w(TAG, "SpotifyHttp.processWebPlayback failed", t);
+        }
+    }
 
-            if (prefs != null && prefs.getBoolean(SpotifyPrefs.KEY_NETWORK_LOGGER, false)) {
+    /** Called on entry to NativeHttpConnection.send when the Network Logger patch is selected. */
+    public static void processNetworkLogger(Object request, Object options) {
+        if (request == null) return;
+        try {
+            String url = readUrl(request);
+            if (url != null) {
                 logRequest(request, url);
             }
         } catch (Throwable t) {
-            Log.w(TAG, "SpotifyHttp.processRequest failed", t);
+            Log.w(TAG, "SpotifyHttp.processNetworkLogger failed", t);
         }
-        return false;
+    }
+
+    private static String readUrl(Object request) throws Exception {
+        Field urlField = findField(request.getClass(), "url");
+        return asString(urlField.get(request));
     }
 
     private static boolean isAdUrl(String url) {
@@ -86,8 +103,7 @@ public final class SpotifyHttp {
             Object request,
             Field urlField,
             String url,
-            String deviceId,
-            SharedPreferences prefs
+            String deviceId
     ) {
         try {
             String updatedUrl = url;

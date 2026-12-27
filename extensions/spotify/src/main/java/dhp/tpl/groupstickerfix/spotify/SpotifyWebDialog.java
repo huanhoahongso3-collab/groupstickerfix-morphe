@@ -559,7 +559,6 @@ public final class SpotifyWebDialog {
         try {
             SharedPreferences.Editor editor = SpotifyPrefs.get(context).edit();
             editor.putString(SpotifyPrefs.KEY_WEB_DEVICE_ID, deviceId);
-            editor.putBoolean(SpotifyPrefs.KEY_WEB_PLAYBACK, true);
             editor.commit();
         } catch (Throwable ignored) {}
         Log.i(LOG_TAG, "SpotifyWebConnect: Successfully saved Web Device ID: " + deviceId);

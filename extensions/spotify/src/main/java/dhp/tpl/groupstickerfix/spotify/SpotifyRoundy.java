@@ -54,8 +54,7 @@ public final class SpotifyRoundy {
     private SpotifyRoundy() {}
 
     public static boolean roundyEnabled() {
-        android.content.Context context = SpotifyRuntime.getContext();
-        return context != null && SpotifyPrefs.roundyEnabled(context);
+        return true;
     }
 
     private static float dp(float value) {

@@ -6,7 +6,7 @@ version, and shows how to find the replacement smali again.
 
 Target for the current implementation: **Spotify `com.spotify.music` 9.2.14.22**.
 The implementation is split into independently selectable **direct Java bytecode
-patches** that must stay that way: `Spotify Runtime & Settings` (shared dependency
+patches** that must stay that way: `Spotify Runtime` (shared dependency
 loaded by every feature patch), `Spotify Monet Theme`, `Spotify RoundyUI`,
 `Spotify AdBlock`, `Spotify Web Player`, `Spotify Network Logger`,
 `Spotify Screenshot Restriction Bypass`, and `Spotify Anti-Detection`.
@@ -18,7 +18,7 @@ loaded by every feature patch), `Spotify Monet Theme`, `Spotify RoundyUI`,
   Messenger/Instagram/Zalo). Spotify helpers live in `extensions/spotify/`.
 - Premium-only upstream hooks stay omitted (`UnlockPremium`, `LogOutPatch`,
   `SanitizeSharingLinks`, `FixThirdPartyLaunchersWidgets`, `PlaybackMonitor`).
-  The Premium toggle is intentionally hidden from the runtime settings sheet.
+  There is no runtime settings UI; selected patches are always active.
 
 Source files referenced throughout:
 
@@ -27,13 +27,12 @@ Source files referenced throughout:
 | Patch pipeline, 58 callsite wrappers, constructor/view/HTTP hooks | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyPatch.kt` |
 | Ravelin / signature / integrity structural patches | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyAntiDetectionPatch.kt` |
 | Version lock | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/Constants.kt` (`COMPATIBILITY_SPOTIFY`) |
-| Runtime bootstrap, lifecycle, long-press settings, volume keys | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyRuntime.java` |
+| Runtime bootstrap, lifecycle, WebView auto-login, volume keys | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyRuntime.java` |
 | Monet color hooks | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyMonet.java` |
 | RoundyUI hooks | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyRoundy.java` |
 | Guard wrappers | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyGuards.java` |
 | HTTP AdBlock, Web Playback spoof, logger | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyHttp.java` |
-| Preferences/defaults | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyPrefs.java` |
-| Settings sheet UI | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifySettingsDialog.java` |
+| Web Player session storage | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyPrefs.java` |
 | WebView login / cookie / device capture | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyWebDialog.java` |
 | Cookie persistence bridge injected by extension | `extensions/spotify/src/main/java/app/morphe/extension/spotify/misc/fix/WebApp.java` |
 
@@ -60,11 +59,7 @@ adb logcat -s RevancedXposed:* SpotifyWebDialog:* AndroidRuntime:E
 | `[THEME_HOOK] Monet ThemeHook initialized successfully` (`RevancedXposed`) | `SpotifyRuntime.init()` ran and `SpotifyMonet.init()` completed. |
 | `[THEME_HOOK] getMonetColor(name): ...` | One Monet system color resource was not found; fallback color is in use. |
 | `[THEME_HOOK] Replaced color 0x... -> 0x...` | A Monet wrapper actually recolored a value (logged only for the first 30 changes). |
-| `[REVANCED_SETTINGS] Activity ready: <Activity> (pkg=...)` | Lifecycle callbacks are registered and an Activity resumed. |
-| `[REVANCED_SETTINGS] Hooked profile view: ...` | The view scanner found a candidate profile/avatar view. |
-| `[REVANCED_SETTINGS] Target ... avatar rect: ...` | A touch-down landed on a recognized profile avatar target. |
-| `[REVANCED_SETTINGS] Long press triggered on profile! Opening SettingsSheet...` | The 450 ms long-press state machine fired. |
-| `[REVANCED_SETTINGS] Opening SettingsSheet dialog` | The programmatic settings dialog was built and shown. |
+| `SpotifyRuntime: Activity ready: <Activity> (pkg=...)` | Lifecycle callbacks are registered and an Activity resumed. |
 | `[W]xph:<class>` | `Class.forName` guard blocked an Xposed/LSPosed/LSPatch class name. |
 | `[W]dns_blk:<host>` | DNS guard returned `127.0.0.1` for a blocked telemetry host. |
 | `[W]lp_block_rm:<key>` | SharedPreferences `remove()` guard blocked deletion of a Spotify preference key. |
@@ -72,7 +67,7 @@ adb logcat -s RevancedXposed:* SpotifyWebDialog:* AndroidRuntime:E
 | `WebPlaybackHook: Spoofed URL ID -> ...` | HTTP hook rewrote a `/devices/...` URL to the captured `hobs_...` ID. |
 | `WebPlaybackHook: Spoof active for: <url>` | HTTP hook injected Web Player headers. |
 | `WebPlaybackHook: Failed to decode headers` | Header field no longer uses the expected null-delimited `byte[]` format. |
-| `SpotifyHttp.processRequest failed` | A reflection field lookup or request mutation failed; stack trace follows. |
+| `SpotifyHttp.processAdBlock/processWebPlayback/processNetworkLogger failed` | A reflection field lookup or request mutation failed; stack trace follows. |
 | `MediaSession: Bloccato passaggio a controllo remoto, manteniamo STREAM_MUSIC locale` | MediaSession guard blocked `setPlaybackToRemote()` while Web Playback is enabled. |
 | `dhpOS: No saved cookies, loading login...` | WebView helper started without saved cookies. |
 | `dhpOS: Restored cookies, loading open.spotify.com...` | WebView helper restored saved cookies. |
@@ -95,23 +90,21 @@ bootstrap before any feature hook.
 
 | Observable symptom | First place to inspect |
 | --- | --- |
-| Patched app has no Spotify tweaks at all; no settings on profile long-press; no `[REVANCED_SETTINGS]`/`[THEME_HOOK]` logs | **Bootstrap** (`SpotifyRuntime.init`), section 3. |
-| Settings do open, but a specific feature has no effect | Feature section below: HTTP (4), Monet (5), RoundyUI (6), Guards/Ravelin (7). |
+| Patched app has no Spotify tweaks at all and no `[THEME_HOOK]` logs | **Bootstrap** (`SpotifyRuntime.init`), section 3. |
 | Ads still play or network requests appear in logcat untagged | **HTTP hook** `NativeHttpConnection.send`; if log appears but ad URL is not blocked, update URL rules. |
-| Network logger stays empty despite switch on | HTTP hook not injected, wrong `HttpRequest` field names, or preference off. |
-| Web Playback toggle does nothing / headers or device ID not spoofed | HTTP hook + missing captured `web_device_id` + field/header format changes. |
-| Login WebView never opens automatically | MainActivity class check, `enable_web_playback` preference, lifecycle bootstrap. |
+| Network logger stays empty despite patch selected | HTTP hook not injected or wrong `HttpRequest` field names. |
+| Web Player selected but headers or device ID not spoofed | HTTP hook + missing captured `web_device_id` + field/header format changes. |
+| Login WebView never opens automatically | MainActivity class check, Web Player patch enable flag injection, lifecycle bootstrap. |
 | Web login does not capture device ID / cookies | `sp_dc` cookie domain/name, `/hobs_` URL interception, MainActivity auto-show. |
-| Monet toggle on but colors stay Spotify green / no recolor logs | Wrapper callsites not matching, constructor pairs not rewritten, or attach hook not firing. |
+| Monet selected but colors stay Spotify green / no recolor logs | Wrapper callsites not matching, constructor pairs not rewritten, or attach hook not firing. |
 | Some icons/tints stay untinted while backgrounds recolor | `PorterDuffColorFilter` constructor pair, or missing wrapper for an API not in the current 58-entry map (e.g. `Drawable.setTint`). |
-| RoundyUI toggle on but cards/images/sheets stay square | Roundy wrapper callsites, card constructor hook, `EncoreCard` class move, `onAttachedToWindow` hook, `BottomSheetBehavior` signature. |
+| RoundyUI selected but cards/images/sheets stay square | Roundy wrapper callsites, card constructor hook, `EncoreCard` class move, `onAttachedToWindow` hook, `BottomSheetBehavior` signature. |
 | Only some cards stay square or some images are square | Runtime heuristics in `SpotifyRoundy.onViewAttached` (resource entry names/class names) are stale, not necessarily smali. |
-| Screenshots/screen recordings are black | Screenshot guard wrappers (`Window.setFlags/addFlags`, `SurfaceView.setSecure`) missing, or `enable_screenshot` is false. |
+| Screenshots/screen recordings are black | Screenshot guard wrappers (`Window.setFlags/addFlags`, `SurfaceView.setSecure`) missing or not injected. |
 | Spotify detects root, Xposed/LSPosed, emulator, debugger, ADB, developer options, install source, or signature | Ravelin/integrity structural patches (section 7) or `Class.forName` guard. |
 | Spotify clears its own preferences unexpectedly | `SharedPreferences.Editor.remove` guard stopped working (or app removed the callsite rewrite). |
 | Account/login/playback rejected after repackaging | Signature check / signature telemetry / DeviceProperties patches. |
-| Web Playback breaks system remote volume control | Expected when `enable_web_playback=true`: MediaSession guard blocks `setPlaybackToRemote`; keep local `STREAM_MUSIC`. |
-| Settings sheet shows Premium row | `SpotifySettingsDialog.java` control flow, not smali. |
+| Web Playback breaks system remote volume control | Expected when Web Player patch is selected: MediaSession guard blocks `setPlaybackToRemote`; keep local `STREAM_MUSIC`. |
 | Patched app crashes immediately at launch | Bad injected register/descriptor/constructor pair; inspect `AndroidRuntime:E` stack trace and re-check bootstrap/hooks against smali. |
 
 ---
@@ -146,10 +139,9 @@ Fallback: if no `attachBaseContext(Context)V` is found in the hierarchy, it find
 
 - No `SpotifyRuntime.init` side effects:
   - No `[THEME_HOOK] Monet ThemeHook initialized successfully`.
-  - No `[REVANCED_SETTINGS] Activity ready: ...`.
-  - Long-press settings never appears.
+  - No `SpotifyRuntime: Activity ready: ...`.
   - Monet is disabled at runtime because `SpotifyRuntime.getContext()` is null.
-  - Screenshot/Web Playback/WebView hooks cannot read preferences cleanly.
+  - Web Player auto-login and volume key handling are not enabled.
 - If the bootstrap lookup itself fails, patch compilation/application throws
   `Could not find Spotify Application attachBaseContext(Context) or onCreate()`
   (or the `onCreate` instance-register error) instead of producing a broken patch.
@@ -198,19 +190,25 @@ Current 9.2.14.22 trace:
   `body` (`byte[]`), and `sourceIdentifier`. `SpotifyHttp` reads `url`, `method`,
   `headers`, `body` (via reflection, walking superclasses).
 
-At method entry the patch inserts:
+Each selected patch injects its own hook at the start of `send` (so selecting a
+patch in Morphe is the only on/off control):
 
 ```smali
-invoke-static {<request-reg>, <options-reg>}, Ldhp/tpl/groupstickerfix/spotify/SpotifyHttp;->processRequest(Ljava/lang/Object;Ljava/lang/Object;)Z
+# AdBlock patch only:
+invoke-static {<request-reg>, <options-reg>}, Ldhp/tpl/groupstickerfix/spotify/SpotifyHttp;->processAdBlock(Ljava/lang/Object;Ljava/lang/Object;)Z
 move-result v0
 if-eqz v0, :morphe_http_continue
 return-void
 :morphe_http_continue
+
+# Web Player / Network Logger patches:
+invoke-static {<request-reg>, <options-reg>}, Ldhp/tpl/groupstickerfix/spotify/SpotifyHttp;->processWebPlayback(Ljava/lang/Object;Ljava/lang/Object;)V
+invoke-static {<request-reg>, <options-reg>}, Ldhp/tpl/groupstickerfix/spotify/SpotifyHttp;->processNetworkLogger(Ljava/lang/Object;Ljava/lang/Object;)V
 ```
 
-`processRequest` returns `true` only when the request was blocked (AdBlock);
-Web Playback spoofing and network logging mutate/log the request and return
-`false` so the original `send` body still executes.
+`processAdBlock` returns `true` only when the request was blocked. Web Playback
+spoofing and network logging mutate/log the request and return normally so the
+original `send` body still executes.
 
 **Register safety:** the current `send` has `.locals 1`, so `v0` is the safe
 scratch local. If a future version has `.locals 0`, either increase `.locals`
@@ -222,13 +220,13 @@ original body.
 
 | Symptom | Diagnosis / fix |
 | --- | --- |
-| Ad requests are not blocked and there is no `AdBlocker: Blocked ->` log | Hook not injected: `NativeHttpConnection` class/method/parameter descriptors changed, or `.locals`/register injection invalid. Re-find the class/method and update `injectNativeHttpHook`. |
+| Ad requests are not blocked and there is no `AdBlocker: Blocked ->` log | Hook not injected: `NativeHttpConnection` class/method/parameter descriptors changed, or `.locals`/register injection invalid. Re-find the class/method and update `injectNativeHttpHook(methodName, returnsBoolean)`. |
 | `AdBlocker: Blocked -> <url>` logs appear but ads still play | The ad request is not matching `SpotifyHttp.AD_SUBSTRINGS` / `AD_PREFIXES` (or the ad is served through WebView, handled by `SpotifyWebDialog` lists), or the URL uses a different field. Capture a full URL with the network logger and add a rule. |
-| Network logger logs nothing despite `enable_network_logger=true` | Hook missing, or `HttpRequest.method`/`headers`/`body` fields renamed; `SpotifyHttp` catches exceptions and logs `SpotifyHttp.processRequest failed`. Check `spotify_prefs` has `enable_network_logger=true` (default `false`). |
-| `WebPlaybackHook: Spoof active` never appears even with toggle enabled | First confirm `web_device_id` exists in `spotify_prefs` (capture Web Player first). `applyWebPlayback` only runs for URLs containing `spclient.spotify.com`, `spclient.wg.spotify.com`, or `track-playback` and not `/offline/`. |
+| Network logger logs nothing despite patch selected | Hook missing, or `HttpRequest.method`/`headers`/`body` fields renamed; `SpotifyHttp` catches exceptions and logs `SpotifyHttp.processNetworkLogger failed`. |
+| `WebPlaybackHook: Spoof active` never appears despite Web Player selected | First confirm `web_device_id` exists in `spotify_prefs` (capture Web Player first). `applyWebPlayback` only runs for URLs containing `spclient.spotify.com`, `spclient.wg.spotify.com`, or `track-playback` and not `/offline/`. |
 | `WebPlaybackHook: Failed to decode headers` | `HttpRequest.headers` changed from the null-delimited UTF-8 `key\0value\0` byte layout. Inspect the field in smali and update `decodeHeaders`/`encodeHeaders` in `SpotifyHttp.java`. |
 | `WebPlaybackHook: Spoofed URL ID -> ...` absent, but `Spoof active` present | URL no longer has `/devices/<id>` path or the regex `DEVICE_PATH`/endpoint path changed; update `applyWebPlayback`. |
-| `SpotifyHttp.processRequest failed` with `NoSuchFieldException` | `url`, `headers`, `method`, or `body` was renamed or moved in a way reflection cannot see (field lookup walks superclasses only). Inspect `HttpRequest.smali` and update `SpotifyHttp.findField` names or the request class if the hook now receives another type. |
+| `SpotifyHttp.processAdBlock/processWebPlayback/processNetworkLogger failed` with `NoSuchFieldException` | `url`, `headers`, `method`, or `body` was renamed or moved in a way reflection cannot see (field lookup walks superclasses only). Inspect `HttpRequest.smali` and update `SpotifyHttp.findField` names or the request class if the hook now receives another type. |
 
 ### Rediscover it
 
@@ -260,7 +258,7 @@ picker's exact parameter types.
 ### Shared behavior and symptoms
 
 File: `SpotifyMonet.java`; wrapper map entries **1–27** (`MONET_WRAPPERS` in `SpotifyPatch.kt`).
-Monet is controlled by `spotify_prefs` key **`enable_monet`** (default `true`).
+Monet runs whenever the Monet patch is selected; there is no runtime preference gate.
 `SpotifyRuntime.init()` initializes:
 
 - `neutral900` ← `system_neutral1_900` (fallback `0xFF000000`)
@@ -268,14 +266,14 @@ Monet is controlled by `spotify_prefs` key **`enable_monet`** (default `true`).
 - `accent200` ← `system_accent1_200` (fallback `0xFF1DB954`)
 - `accent400` ← `system_accent1_400` (fallback `0xFF1ABC54`)
 
-`SpotifyMonet.transformColor()` short-circuits when the preference is off or the
+`SpotifyMonet.transformColor()` short-circuits only when the palette is not initialized or the
 input is `0`. It returns the original for non-green colors (`green <= 100`), uses
 `accent200` as the initial result, and applies the upstream vivid-green/neutral
 rules; a color equal to its transform is not logged. Therefore:
 
 - `Monet ThemeHook initialized successfully` but no `Replaced color` lines is
-  **not proof the hook failed**: the preference may be off, colors may already
-  be green/neutral/non-green, or the first-30 replacement log cap was reached.
+  **not proof the hook failed**: colors may already be green/neutral/non-green,
+  or the first-30 replacement log cap was reached.
 - If only certain controls stay unthemed, look for a framework API used there
   that is not in the 27-entry monet list (for example `Drawable.setTint`,
   `ImageView.setImageTintList`, `CompoundButton.setButtonTintList`, or
@@ -400,15 +398,13 @@ For a new or changed key, add to the matching feature wrapper map
 
 ### Shared behavior and symptoms
 
-File: `SpotifyRoundy.java`; wrapper map entries **28–49**; preference key
-**`enable_round_ui`** (default `true`). All helpers no-op/delegate to the
-original when the preference is off.
+File: `SpotifyRoundy.java`; wrapper map entries **28–49**. Helpers run
+unconditionally whenever the RoundyUI patch is selected.
 
 Important: RoundyUI is a **heuristic runtime hook**, not a guarantee that every
 surface is rounded. `SpotifyRoundy.onViewAttached` intentionally:
 
-- Skips settings UI tagged `revanced_settings` (so the patch's own settings
-  sheet is not rounded).
+- Skips any view tagged `revanced_settings` (legacy tag retained for safety).
 - Skips views whose class/entry name contains `faceview`, `profile`, `face`,
   `avatar`, or similar.
 - Handles now-playing/mini-player text vs bar differently, disabling clipping
@@ -537,10 +533,10 @@ File: `SpotifyGuards.java`; wrapper map entries **50–58**.
 | 52 | `Ljava/net/InetAddress;->getAllByName(Ljava/lang/String;)[Ljava/net/InetAddress;` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->getAllByName(Ljava/lang/String;)[Ljava/net/InetAddress;` | Telemetry/analytics DNS hosts resolve normally; check `[W]dns_blk:` logs. |
 | 53 | `Ljava/net/InetAddress;->getByName(Ljava/lang/String;)Ljava/net/InetAddress;` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->getByName(Ljava/lang/String;)Ljava/net/InetAddress;` | Same as #52. |
 | 54 | `Landroid/content/SharedPreferences$Editor;->remove(Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->remove(Landroid/content/SharedPreferences$Editor;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;` | Spotify's app-side preference clearing stops being blocked (log `[W]lp_block_rm:<key>` disappears). Note the guard is called only for app callsites; extension/helper prefs calls are not rewritten. |
-| 55 | `Landroid/view/Window;->setFlags(II)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->setFlags(Landroid/view/Window;II)V` | When `enable_screenshot=true`, `FLAG_SECURE` bit `0x2000` is no longer stripped from passed flags; screenshots can be black. |
+| 55 | `Landroid/view/Window;->setFlags(II)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->setFlags(Landroid/view/Window;II)V` | `FLAG_SECURE` bit `0x2000` is no longer stripped from passed flags; screenshots can be black. |
 | 56 | `Landroid/view/Window;->addFlags(I)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->addFlags(Landroid/view/Window;I)V` | Same as #55 for additive flag calls. |
 | 57 | `Landroid/view/SurfaceView;->setSecure(Z)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->setSecure(Landroid/view/SurfaceView;Z)V` | Secure video/DRM surface stays secure; screenshots/screen recordings show black surface. |
-| 58 | `Landroid/media/session/MediaSession;->setPlaybackToRemote(Landroid/media/VolumeProvider;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->setPlaybackToRemote(Landroid/media/session/MediaSession;Landroid/media/VolumeProvider;)V` | With `enable_web_playback=true`, Spotify can hand volume to a remote provider and break local Web Playback volume/controls; log `MediaSession: Bloccato...` disappears. |
+| 58 | `Landroid/media/session/MediaSession;->setPlaybackToRemote(Landroid/media/VolumeProvider;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->setPlaybackToRemote(Landroid/media/session/MediaSession;Landroid/media/VolumeProvider;)V` | Spotify can hand volume to a remote provider and break local Web Playback volume/controls; log `MediaSession: Bloccato...` disappears. |
 
 Guard behavior details:
 
@@ -563,12 +559,11 @@ Guard behavior details:
   Spotify uses a different prefs implementation, reflection fails silently
   (no `lp_block_rm` log). Rediscover/redo this guard in Java; there is no
   Spotify smali signature beyond the `Editor.remove` callsite itself.
-- Screenshot guard expects `FLAG_SECURE = 0x2000` (8192). When
-  `enable_screenshot=true` (default), it strips the bit in `setFlags`/`addFlags`
-  and calls `SurfaceView.setSecure(false)`. When screenshot pref is off it
-  delegates unchanged.
-- MediaSession guard only blocks `setPlaybackToRemote` when Web Playback pref
-  is enabled; otherwise it delegates.
+- Screenshot guard expects `FLAG_SECURE = 0x2000` (8192). When the Screenshot
+  patch is selected, it strips the bit in `setFlags`/`addFlags` and calls
+  `SurfaceView.setSecure(false)`.
+- MediaSession guard is injected only by the Web Player patch and always blocks
+  `setPlaybackToRemote`, keeping `STREAM_MUSIC` local.
 
 ### 7.2 Ravelin / integrity structural patches
 
@@ -623,103 +618,63 @@ and skip silently**.
 
 ---
 
-## 8. Runtime lifecycle, profile long-press settings, WebView flow
+## 8. Runtime lifecycle, WebView auto-login flow
 
-These hooks do not have a single obfuscated smali method to rewrite (the UI and
+These hooks do not have a single obfuscated smali method to rewrite (the
 WebView code is injected into the extension), but they fail when the app's
-activity/resource/URL names change.
+activity/URL names change.
 
-### 8.1 Long-press settings and Window.Callback proxy
+`SpotifyRuntime.java` has no settings UI, no profile long-press handlers, and
+no feature preference gates. Each selected Morphe patch injects its own hooks
+and is always active at runtime.
+
+### 8.1 Lifecycle and Window.Callback proxy
 
 File: `SpotifyRuntime.java`.
 
-- `SpotifyRuntime.init()` writes `spotify_prefs` defaults and registers
-  `Application.ActivityLifecycleCallbacks` on the Application (only if
-  `context instanceof Application`, or `getApplicationContext()` resolves to
-  one).
-- On `onActivityCreated/Started/Resumed`, it installs a dynamic `Window.Callback`
-  proxy wrapping `dispatchTouchEvent(MotionEvent)` and
-  `dispatchKeyEvent(KeyEvent)`. On resume it also logs
-  `[REVANCED_SETTINGS] Activity ready: ...`, auto-shows the WebView dialog when
-  the activity class name contains `MainActivity` and Web Playback is enabled,
-  and installs a layout scanner.
-- Long-press recognition: on touch down over a recognized profile avatar it
-  posts a 450 ms runnable; movement beyond scaled touch slop cancels; on fire it
-  cancels the touch, haptics, opens `SpotifySettingsDialog`, and swallows the
-  following `ACTION_UP`/`ACTION_MOVE` to avoid triggering Spotify's own profile
-  click.
-
-Recognized profile resource IDs in `SpotifyRuntime.java`:
-
-- `PROFILE_VIEW_IDS`: `profile_image`, `profile_button`,
-  `actionbar_item_profile`, `privacy_settings_button`,
-  `actionbar_item_settings`, `avatar`, `user_avatar`, `faceview`,
-  `faceheader_image`, `faceheader`, `profile_title`, `edit_picture_faceview`
-- `TOUCH_PROFILE_IDS`: `profile_image`, `avatar`, `user_avatar`, `faceview`,
-  `actionbar_item_profile`
-- Additional touch path: `faceheader_image`, `compose_view` accessibility node
-  descriptions containing `profil`/`perfil`/`avatar`/`picture`/`immagine`, and
-  geometry/profile-page fallbacks (`page_loader_view`,
-  `section_heading2_title`, `empty_section_view_title`, profile marker texts
-  such as `follower`/`seguiti`/`following`/`Modifica`/`Edit profile`/`Playlist`,
-  or content description containing `profil`). There is also a top-left
-  geometry fallback. These are broad recovery paths; if all fail, inspect
-  decoded layouts/resources for new IDs/classes.
+- `SpotifyRuntime.init()` registers `Application.ActivityLifecycleCallbacks` on
+  the Application (only if `context instanceof Application`, or
+  `getApplicationContext()` resolves to one) and initializes Monet palette
+  colors.
+- The Web Player patch injects `SpotifyRuntime.enableWebPlayer()` into the
+  Application bootstrap. This flag enables the WebView auto-launch and the
+  volume-key `Window.Callback` proxy; it is compile-time selected, not a user
+  preference.
+- On `onActivityCreated/Started/Resumed`, when Web Player is enabled, it installs
+  a dynamic `Window.Callback` proxy wrapping `dispatchKeyEvent(KeyEvent)` for
+  volume keys. On resume it logs `SpotifyRuntime: Activity ready: ...` and
+  auto-shows the WebView dialog immediately when the activity class name
+  contains `MainActivity`.
+- On activity destruction it unwraps the callback and destroys the WebView
+  dialog if owned by that activity.
 
 Symptoms and diagnosis:
 
 | Symptom | Check |
 | --- | --- |
-| No `[REVANCED_SETTINGS] Activity ready` log | Bootstrap failed (section 3) or Application not available for lifecycle registration. |
-| `Activity ready` logs appear, but long-press avatar does nothing | Check log for `Hooked profile view` and `Target ... avatar rect`. If no hooked profile views, update `PROFILE_VIEW_IDS`/`isProfileView`/`scanProfileViews` after inspecting the current profile screen resource IDs/class names. If no target rect on press, update touch IDs/geometry/profile markers. |
-| Long-press opens settings only in one location | Likely one path (e.g. faceheader vs top-left/accessibility geometry) is matching; update stale IDs/markers. |
-| Haptic fires and profile opens but no settings | `Long press triggered...` vs `Opening SettingsSheet dialog` logs distinguish state machine from dialog failure; inspect exceptions or `SpotifySettingsDialog.show`. |
-| Settings sheet fails to open because Window.Callback proxy is missing | Ensure lifecycle callbacks installed; Spotify may replace its `Window.Callback` after resume without another lifecycle event. Inspect/consider re-wrapping or hooking `Window.setCallback` if future versions do this. |
-| Web Player auto-dialog never opens | Check Activity class still contains `MainActivity` (both resumed auto-show and destroyed cleanup conditions in `SpotifyRuntime.java`), preference `enable_web_playback=true`, and manually open via settings → Connect Web Player. |
-| Volume keys don't control `STREAM_MUSIC` while Web Playback enabled | Check `enable_web_playback=true`, proxy installed, and key events reaching the Window.Callback. The proxy intercepts `ACTION_DOWN` volume up/down only when pref is true. |
+| No `SpotifyRuntime: Activity ready` log | Bootstrap failed (section 3) or Application not available for lifecycle registration. |
+| Web Player auto-dialog never opens | Check Activity class still contains `MainActivity`, verify the Web Player patch was selected (it injects `enableWebPlayer()`), and check lifecycle bootstrap. |
+| Volume keys don't control `STREAM_MUSIC` while Web Playback enabled | Check Web Player patch selected/enable flag, proxy installed, and key events reaching the Window.Callback. The proxy intercepts `ACTION_DOWN` volume up/down only when Web Player is enabled. |
 
 Resource-ID/smali rediscovery:
 
 ```bash
-# Decoded resource name table (apktool public IDs) and layout references.
-grep -R -n -E 'name="(profile_image|profile_button|actionbar_item_profile|privacy_settings_button|actionbar_item_settings|avatar|user_avatar|faceview|faceheader_image|faceheader|profile_title|edit_picture_faceview|compose_view)"' \
-  /tmp/spotify-<version>/res/values* 2>/dev/null | head -80
-grep -R -n --include='*.xml' -E '@(id/)?(profile_image|avatar|faceview|compose_view)' /tmp/spotify-<version>/res | head -80
-
-# Find app classes/methods handling profile/avatar views.
-grep -R -n --include='*.smali' -i -E 'profile_image|faceheader|ProfileButtonView|FaceView|SettingsButton' \
-  /tmp/spotify-<version>/smali* | head -80
-
 # Find the MainActivity class if renamed/moved.
 grep -R -n --include='*.smali' '^\.class.*MainActivity' /tmp/spotify-<version>/smali* | head
 ```
 
-If IDs change, update both arrays and any literal ID lookups/log messages in
-`SpotifyRuntime.java`. If the profile screen uses new classes/descriptions,
-update `isProfileView`, `isProfilePageMarker`, `findAvatarNode`, and fallback
-geometry. This is runtime UI code, not a smali callsite rewrite.
-
 ### 8.2 Preferences
 
-`spotify_prefs` defaults written by `SpotifyPrefs.writeDefaults`:
+`spotify_prefs` is storage only for Web Player session data:
 
-| Key | Default | Settings row | Used by |
-| --- | --- | --- | --- |
-| `enable_adblock` | `true` | Enable AdBlock | `SpotifyHttp.processRequest` |
-| `enable_monet` | `true` | Enable Monet Theme | `SpotifyMonet.monetEnabled` |
-| `enable_round_ui` | `true` | Enable RoundyUI | `SpotifyRoundy.roundyEnabled` |
-| `enable_screenshot` | `true` | Disable Screenshot Restriction | `SpotifyGuards` screenshot wrappers |
-| `enable_web_playback` | `false` | Force Web Player ID | `SpotifyHttp`, `SpotifyRuntime` volume/MediaSession/WebView auto-show |
-| `enable_network_logger` | `false` | Enable Network Logger | `SpotifyHttp.logRequest` |
-| `web_device_id` | absent | populated by WebView | `SpotifyHttp.applyWebPlayback` |
-| `web_cookies` | absent | populated by WebView/WebApp | `SpotifyWebDialog` restore |
-| `enable_premium` | `true` (hidden compatibility key) | intentionally hidden | not exposed, kept for imported prefs |
+| Key | Default | Used by |
+| --- | --- | --- |
+| `web_device_id` | absent | populated by WebView; `SpotifyHttp.processWebPlayback` |
+| `web_cookies` | absent | populated by WebView/WebApp; `SpotifyWebDialog` restore |
 
-The prefs XML file is made world-readable after defaults/settings changes. The
-settings sheet rows are created in `SpotifySettingsDialog.java`; the Premium
-toggle is intentionally absent and Premium-only hooks are omitted. If a UI row
-is missing or Premium appears, that is a UI code issue, not a missing smali
-hook.
+There are no feature toggle keys, no defaults writer, no settings sheet, and no
+`SpotifySettingsDialog`. Selecting patches in Morphe is the only feature
+control; Premium-only hooks are omitted.
 
 ### 8.3 WebView login / cookie / device ID helper
 
@@ -728,10 +683,10 @@ File: `SpotifyWebDialog.java` (plus `WebApp.java`).
 The WebView flow is almost entirely self-contained extension Java; it does not
 require app smali callsite rewrites beyond:
 
-1. Bootstrap/lifecycle auto-show: `SpotifyRuntime` calls
-   `SpotifyWebDialog.show(activity)` on resume for activities whose class name
-   contains `MainActivity` when `enable_web_playback=true`; the settings sheet
-   "Connect Web Player" button and Web Playback toggle also call `show()`.
+1. Bootstrap/lifecycle auto-show: when the Web Player patch is selected,
+   `SpotifyRuntime` calls `SpotifyWebDialog.show(activity)` on resume for
+   activities whose class name contains `MainActivity`, with no runtime
+   preference or settings step.
 2. Extension class `app.morphe.extension.spotify.misc.fix.WebApp` is bundled in
    `extensions/spotify`; `SpotifyWebDialog.captureCookies` reaches it by
    reflection (`onCookiesCaptured(String)`), with a direct prefs fallback.
@@ -744,7 +699,7 @@ Key behaviors and symptoms:
 | Create a 1×1 WebView dialog (debugging enabled, JS/dom storage/cookies/desktop UA, JS bridge `androidBridge`); it switches fullscreen for `accounts.spotify.com`/login URLs and back to 1×1 on `open.spotify.com` | `new WebView(activity)`, `androidBridge`, `toggleLayout(true/false)` | Dialog appears at wrong size or not at all; inspect `create()`, `toggleLayout`, and lifecycle auto-show condition. |
 | Restore saved cookies or load login/open.spotify.com | Cookie string stored under `web_cookies`; URLs `https://open.spotify.com`, `https://accounts.spotify.com/login?continue=...` | Log `dhpOS: No saved cookies...` vs `Restored cookies...` tells path. If login page changes URL/markers, update `LOGIN_URL`, `OPEN_SPOTIFY`, UA rules. |
 | Capture Spotify cookies | `CookieManager.getCookie` for `https://open.spotify.com`, `https://accounts.spotify.com`, `https://spotify.com`; requires non-empty `sp_dc` | No `Found sp_dc cookie` log and cookies not saved; inspect whether cookie name/domain changed, update capture URLs/name. |
-| Intercept device ID | URL check `url.contains("/connect-state/v1/devices/hobs_")`; `handleDeviceCapture` looks for marker `/hobs_`, extracts ID, saves `web_device_id`, sets `enable_web_playback=true`, logs `Captured Device ID` and `Web Player Ready` | Toggle on but no Web device ID: inspect logged network URLs/traffic; update URL marker/path. Existing `onIdFound` JS bridge can also save an ID if JS calls it. |
+| Intercept device ID | URL check `url.contains("/connect-state/v1/devices/hobs_")`; `handleDeviceCapture` looks for marker `/hobs_`, extracts ID, saves `web_device_id`, logs `Captured Device ID` and `Web Player Ready` | Web Player selected but no Web device ID: inspect logged network URLs/traffic; update URL marker/path. Existing `onIdFound` JS bridge can also save an ID if JS calls it. |
 | Capture Bearer token | Request header `Authorization: Bearer ...` on intercepted device URL | `Captured Token from Java header` absent; token is logged only (not persisted). |
 | Inject session/desktop JS and hide page | JS hooks `__morpheSessionHooked`, selector `[data-testid="control-button-playpause"]`, `spoofJs`, `injectHideCss` | WebView becomes visible/ugly or playback test logs `[W]play:nf`; update JS selectors/CSS in `SpotifyWebDialog.java`. |
 | Block Web ads/telemetry/assets | `AUDIO_AD_PREFIXES` (`adstudio`, `/ads/`, `/mp3-ad/`), `TELEMETRY_MARKERS`, `EVENT_PATHS`, `BLOCKED_ASSET_EXTENSIONS`, CSS hide | Web audio ads play or telemetry loads; logs `AdBlock: Sniping Audio Ad -> <url>` confirm audio path. Add new markers in Java. |

@@ -332,8 +332,8 @@ private val CARD_CONSTRUCTOR_HOOKS = mapOf(
 
 @Suppress("unused")
 val spotifyRuntimePatch = bytecodePatch(
-    name = "Spotify Runtime & Settings",
-    description = "Shared Spotify 9.2.14.22 runtime bootstrap: writes spotify_prefs defaults, wraps Window.Callback for the profile-avatar long-press settings sheet, handles Web Player volume keys, and loads the injected Spotify helper classes.",
+    name = "Spotify Runtime",
+    description = "Shared Spotify 9.2.14.22 runtime bootstrap: registers lifecycle callbacks, initializes Monet colors, handles Web Player startup and volume keys, and loads the injected Spotify helper classes.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
@@ -384,7 +384,7 @@ val spotifyRoundyPatch = bytecodePatch(
 @Suppress("unused")
 val spotifyAdBlockPatch = bytecodePatch(
     name = "Spotify AdBlock",
-    description = "Blocks Spotify 9.2.14.22 ad and tracking HTTP requests in NativeHttpConnection.send (controlled by the enable_adblock preference).",
+    description = "Blocks Spotify 9.2.14.22 ad and tracking HTTP requests in NativeHttpConnection.send.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
@@ -392,14 +392,14 @@ val spotifyAdBlockPatch = bytecodePatch(
     dependsOn(spotifyRuntimePatch)
 
     execute {
-        injectNativeHttpHook()
+        injectNativeHttpHook("processAdBlock", returnsBoolean = true)
     }
 }
 
 @Suppress("unused")
 val spotifyWebPlayerPatch = bytecodePatch(
     name = "Spotify Web Player",
-    description = "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests and keeps playback volume local while the WebView login helper is active (controlled by enable_web_playback).",
+    description = "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests, keeps playback volume local, and automatically opens the WebView login at startup.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
@@ -408,14 +408,15 @@ val spotifyWebPlayerPatch = bytecodePatch(
 
     execute {
         applyCallsiteRewrites(WEB_PLAYER_WRAPPERS)
-        injectNativeHttpHook()
+        injectApplicationCall("${SPOTIFY_RUNTIME_CLASS}->enableWebPlayer()V", includeContext = false)
+        injectNativeHttpHook("processWebPlayback", returnsBoolean = false)
     }
 }
 
 @Suppress("unused")
 val spotifyNetworkLoggerPatch = bytecodePatch(
     name = "Spotify Network Logger",
-    description = "Logs Spotify 9.2.14.22 HTTP requests from NativeHttpConnection.send when the enable_network_logger preference is enabled.",
+    description = "Logs Spotify 9.2.14.22 HTTP requests from NativeHttpConnection.send.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
@@ -423,14 +424,14 @@ val spotifyNetworkLoggerPatch = bytecodePatch(
     dependsOn(spotifyRuntimePatch)
 
     execute {
-        injectNativeHttpHook()
+        injectNativeHttpHook("processNetworkLogger", returnsBoolean = false)
     }
 }
 
 @Suppress("unused")
 val spotifyScreenshotPatch = bytecodePatch(
     name = "Spotify Screenshot Restriction Bypass",
-    description = "Removes FLAG_SECURE and secure SurfaceView protection from Spotify 9.2.14.22 so screenshots and screen recordings work (controlled by enable_screenshot).",
+    description = "Removes FLAG_SECURE and secure SurfaceView protection from Spotify 9.2.14.22 so screenshots and screen recordings work.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
@@ -730,35 +731,54 @@ private fun BytecodePatchContext.injectCardConstructorHooks() {
 }
 
 private fun BytecodePatchContext.injectSpotifyBootstrap() {
-    val initTarget = "${SPOTIFY_RUNTIME_CLASS}->init(${CONTEXT_DESCRIPTOR})V"
+    injectApplicationCall(
+        target = "${SPOTIFY_RUNTIME_CLASS}->init(${CONTEXT_DESCRIPTOR})V",
+        includeContext = true,
+    )
+}
 
-    val attachBaseContext = findMethodInHierarchy(
+internal fun BytecodePatchContext.injectApplicationCall(
+    target: String,
+    includeContext: Boolean,
+) {
+    val bootstrap = findMethodInHierarchy(
         startType = SPOTIFY_APPLICATION_CLASS,
         name = "attachBaseContext",
         params = listOf(CONTEXT_DESCRIPTOR),
-    )
-    if (attachBaseContext != null) {
-        val insertIndex = findAfterSuperCall(attachBaseContext, "attachBaseContext")
-        if (insertIndex != null) {
-            val registers = parameterRegisters(attachBaseContext)
-            if (registers.isNotEmpty()) {
-                attachBaseContext.addInstructions(insertIndex, staticInvokeText(listOf(registers[0]), initTarget))
-                return
-            }
-        }
-    }
-
-    val onCreate = findMethodInHierarchy(
+    )?.let { it to "attachBaseContext" } ?: findMethodInHierarchy(
         startType = SPOTIFY_APPLICATION_CLASS,
         name = "onCreate",
         params = emptyList(),
-    ) ?: throw PatchException("Could not find Spotify Application attachBaseContext(Context) or onCreate()")
-    val insertIndex = findAfterSuperCall(onCreate, "onCreate") ?: 0
-    val registers = parameterRegisters(onCreate)
-    if (registers.isEmpty()) {
-        throw PatchException("Could not locate Application instance register in onCreate()")
+    )?.let { it to "onCreate" } ?: throw PatchException(
+        "Could not find Spotify Application attachBaseContext(Context) or onCreate()"
+    )
+
+    val method = bootstrap.first
+    val methodName = bootstrap.second
+    if (methodContainsInvoke(method, target)) return
+    val insertIndex = findAfterSuperCall(method, methodName) ?: 0
+    val registers = parameterRegisters(method)
+    val args = if (includeContext) {
+        if (registers.isEmpty()) {
+            throw PatchException("Could not locate Application instance register in $methodName()")
+        }
+        listOf(registers[0])
+    } else {
+        emptyList()
     }
-    onCreate.addInstructions(insertIndex, staticInvokeText(listOf(registers[0]), initTarget))
+    method.addInstructions(insertIndex, staticInvokeText(args, target))
+}
+
+private fun methodContainsInvoke(method: Method, target: String): Boolean {
+    val separator = target.indexOf("->")
+    if (separator <= 0) return false
+    val definingClass = target.substring(0, separator)
+    val name = target.substring(separator + 2).substringBefore("(")
+    val instructions = method.instructionsOrNull ?: return false
+    return instructions.any { instruction ->
+        val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+        reference?.definingClass == definingClass && reference.name == name
+    }
 }
 
 private fun methodSignatureMatches(
@@ -894,7 +914,10 @@ private fun BytecodePatchContext.injectBottomSheetHook() {
     method.addInstructions(0, staticInvokeText(listOf(registers[0], registers[1], registers[2]), target))
 }
 
-private fun BytecodePatchContext.injectNativeHttpHook() {
+private fun BytecodePatchContext.injectNativeHttpHook(
+    methodName: String,
+    returnsBoolean: Boolean,
+) {
     val classDef = classDefByOrNull("Lcom/spotify/core/http/NativeHttpConnection;") ?: return
     val params = listOf(
         "Lcom/spotify/core/http/HttpRequest;",
@@ -907,20 +930,26 @@ private fun BytecodePatchContext.injectNativeHttpHook() {
     val originalInstructions = original.instructionsOrNull ?: return
     val alreadyHooked = originalInstructions.any { instruction ->
         val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
-        reference?.definingClass == SPOTIFY_HTTP_CLASS && reference.name == "processRequest"
+        reference?.definingClass == SPOTIFY_HTTP_CLASS && reference.name == methodName
     }
     if (alreadyHooked) return
     val registers = parameterRegisters(original)
     if (registers.size < 3) return
     val mutableClass = mutableClassDefBy(classDef)
     val method = mutableClass.mutableMethodFor(original) ?: return
-    val target = "${SPOTIFY_HTTP_CLASS}->processRequest(Ljava/lang/Object;Ljava/lang/Object;)Z"
-    val snippet = """
-        ${staticInvokeText(listOf(registers[1], registers[2]), target)}
-        move-result v0
-        if-eqz v0, :morphe_http_continue
-        return-void
-        :morphe_http_continue
-    """.trimIndent()
+    val returnType = if (returnsBoolean) "Z" else "V"
+    val target = "${SPOTIFY_HTTP_CLASS}->$methodName(Ljava/lang/Object;Ljava/lang/Object;)$returnType"
+    val call = staticInvokeText(listOf(registers[1], registers[2]), target)
+    val snippet = if (returnsBoolean) {
+        """
+            $call
+            move-result v0
+            if-eqz v0, :morphe_http_continue
+            return-void
+            :morphe_http_continue
+        """.trimIndent()
+    } else {
+        call
+    }
     method.addInstructions(0, snippet)
 }

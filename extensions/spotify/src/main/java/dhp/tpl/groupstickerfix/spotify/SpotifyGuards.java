@@ -1,6 +1,5 @@
 package dhp.tpl.groupstickerfix.spotify;
 
-import android.content.Context;
 import android.content.SharedPreferences;
 import android.media.VolumeProvider;
 import android.media.session.MediaSession;
@@ -100,18 +99,8 @@ public final class SpotifyGuards {
         throw new NoSuchFieldException(name);
     }
 
-    private static boolean screenshotEnabled(Context context) {
-        if (context == null) context = SpotifyRuntime.getContext();
-        return context != null && SpotifyPrefs.screenshotEnabled(context);
-    }
-
     public static void setFlags(Window window, int flags, int mask) {
         if (window == null) return;
-        Context context = window.getContext();
-        if (!screenshotEnabled(context)) {
-            window.setFlags(flags, mask);
-            return;
-        }
         if ((mask & 0x2000) != 0) {
             flags &= ~0x2000;
         }
@@ -120,11 +109,6 @@ public final class SpotifyGuards {
 
     public static void addFlags(Window window, int flags) {
         if (window == null) return;
-        Context context = window.getContext();
-        if (!screenshotEnabled(context)) {
-            window.addFlags(flags);
-            return;
-        }
         if ((flags & 0x2000) != 0) {
             flags &= ~0x2000;
         }
@@ -133,17 +117,11 @@ public final class SpotifyGuards {
 
     public static void setSecure(SurfaceView view, boolean secure) {
         if (view == null) return;
-        Context context = view.getContext();
-        view.setSecure(!screenshotEnabled(context) && secure);
+        view.setSecure(false);
     }
 
     public static void setPlaybackToRemote(MediaSession session, VolumeProvider provider) {
         if (session == null) return;
-        Context context = SpotifyRuntime.getContext();
-        if (context != null && SpotifyPrefs.webPlaybackEnabled(context)) {
-            Log.i(TAG, "MediaSession: Bloccato passaggio a controllo remoto, manteniamo STREAM_MUSIC locale");
-            return;
-        }
-        session.setPlaybackToRemote(provider);
+        Log.i(TAG, "MediaSession: Bloccato passaggio a controllo remoto, manteniamo STREAM_MUSIC locale");
     }
 }

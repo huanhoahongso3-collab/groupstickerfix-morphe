@@ -71,8 +71,7 @@ public final class SpotifyMonet {
     }
 
     public static boolean monetEnabled() {
-        Context context = SpotifyRuntime.getContext();
-        return context != null && SpotifyPrefs.monetEnabled(context);
+        return true;
     }
 
     public static int transformColor(int color) {
