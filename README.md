@@ -23,8 +23,8 @@ Instead of re-implementing every hook as fragile static smali patches, this bund
 | Zalo | `com.zing.zalo` | `dhp.tpl.groupstickerfix` | Any (`null`) |
 | Spotify | `com.spotify.music` | Built-in direct patches (no Pine) | `9.2.14.22` |
 
-> **Spotify support:** Spotify uses separate direct Java bytecode patches and does **not** use Pine or the installed GroupStickerFix module. The Spotify patches are split by feature so each one can be enabled independently:
-> - **Spotify Runtime** (shared dependency of the other Spotify feature patches) — bootstrap, WebView/Web Player runtime support, auto-open login, and volume keys.
+> **Spotify support:** Spotify uses separate direct Java bytecode patches and does **not** use Pine or the installed GroupStickerFix module. The Spotify patches are split by feature so each one can be enabled independently, except **Spotify Runtime**, which is mandatory:
+> - **Spotify Runtime** (**required — cannot be deselected**) — bootstrap, WebView/Web Player runtime support, auto-open login, and volume keys. Morphe Manager forces this patch to stay selected (locked on) and prevents deselecting it. **Spotify Runtime must be selected for any Spotify mod to work**; every other Spotify patch depends on it.
 > - **Spotify Monet Theme** — Monet color callsite wrappers, `ColorDrawable`/`PorterDuffColorFilter` subclass rewrites, and View attach hooks.
 > - **Spotify RoundyUI** — rounded cards/artwork/outlines/bottom sheets and custom-drawn shapes.
 > - **Spotify AdBlock** — blocks ad/tracking HTTP requests in `NativeHttpConnection.send`.
@@ -33,7 +33,7 @@ Instead of re-implementing every hook as fragile static smali patches, this bund
 > - **Spotify Screenshot Restriction Bypass** — removes `FLAG_SECURE` and secure SurfaceView protection.
 > - **Spotify Anti-Detection (Root / Hook / Integrity Bypass)** — Ravelin/signature/integrity structural patches plus Xposed class-lookup, telemetry DNS, and preference-clearing guards.
 >
-> Selected Spotify patches are always enabled by default; there is no in-app runtime settings sheet or feature toggle. `spotify_prefs` stores only Web Player session data (cookies and device ID). Premium-only hooks are not included. See [Spotify Hooks and Symptoms](docs/SPOTIFY_HOOKS_AND_SYMPTOMS.md) for per-hook symptoms and rediscovery steps.
+> **Spotify Runtime is mandatory:** In Morphe Manager it is automatically selected, locked on, and cannot be deselected. Leave it selected whenever you patch Spotify — without it, none of the other Spotify patches work. Selected Spotify patches are always active; there is no in-app runtime settings sheet or feature toggle. `spotify_prefs` stores only Web Player session data (cookies and device ID). Premium-only hooks are not included. See [Spotify Hooks and Symptoms](docs/SPOTIFY_HOOKS_AND_SYMPTOMS.md) for per-hook symptoms and rediscovery steps.
 
 > **Spotify anti-detection note:** The Spotify anti-detection patch implements its guards in injected Java helpers and bytecode callsite rewrites: Xposed/LSPosed/LSPatch class lookups are blocked, telemetry/analytics DNS hosts are redirected to localhost, `SharedPreferences.Editor.remove` clearing is blocked, and Ravelin/signature/integrity checks are bypassed. No Pine runtime is loaded into Spotify.
 
@@ -43,7 +43,7 @@ Instead of re-implementing every hook as fragile static smali patches, this bund
 
 ## Switch Spotify Playback to Web Player
 
-After patching Spotify and selecting the **Spotify Web Player** patch in Morphe:
+After patching Spotify with **Spotify Runtime** (required and permanently selected in Morphe Manager) and the **Spotify Web Player** patch enabled:
 
 1. **Launch the patched Spotify app.** The WebView login opens automatically on first run. Sign in with your Spotify account and complete any captcha/2FA steps; the WebView minimizes itself to a hidden 1×1 view once you reach `open.spotify.com`.
 2. **Start playing a track** in Spotify so the connect session is active.
@@ -70,7 +70,7 @@ The WebView playback session is kept alive in the background: it acquires partia
    - If `dhp.tpl.groupstickerfix` is not installed, the loader logs a warning and returns cleanly so the app starts normally.
 
 ### Spotify
-1. **Shared runtime (`Spotify Runtime`)** — `SpotifyRuntime.init(Context)` is injected after Spotify's `Application.attachBaseContext(Context)` super call (falling back to `onCreate()`). It registers activity lifecycle callbacks, initializes Monet palette colors, and manages the Web Player WebView and volume-key handling. Every other Spotify feature patch depends on this patch, and each selected feature patch runs its hook unconditionally with no runtime toggle.
+1. **Shared runtime (`Spotify Runtime`)** — **Required and forced selected in Morphe Manager (locked on, non-deselectable).** `SpotifyRuntime.init(Context)` is injected after Spotify's `Application.attachBaseContext(Context)` super call (falling back to `onCreate()`). It registers activity lifecycle callbacks, initializes Monet palette colors, and manages the Web Player WebView and volume-key handling. Every other Spotify feature patch depends on this patch, and each selected feature patch runs its hook unconditionally with no runtime toggle. If Spotify Runtime is missing, the Spotify helper classes are not loaded and none of the Spotify mods work.
 2. **Direct bytecode callsite rewrites** — Each feature patch only applies its own wrappers to `extensions/spotify.mpe`:
    - **Monet Theme**: color transforms (`ColorDrawable`, `GradientDrawable`, `Paint`, `Canvas`, `Window`, `TextView`, resources/typed arrays, etc.), constructor pairs, and View attach hooks.
    - **RoundyUI**: shape/radius hooks (`ImageView`, `CardView`, `MaterialCardView`, `EncoreCard`, `Outline`, `Canvas`, `Path`, `ArtworkView`, `BottomSheetBehavior`), card constructor hooks, and View attach hooks.

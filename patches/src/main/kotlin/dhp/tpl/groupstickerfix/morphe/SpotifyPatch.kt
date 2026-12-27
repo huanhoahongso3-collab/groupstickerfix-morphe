@@ -4,6 +4,7 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructionsOrNull
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.BytecodePatchContext
+import app.morphe.patcher.patch.PatchAvailability
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
@@ -370,11 +371,13 @@ private val spotifyPlaybackPermissionsPatch = resourcePatch {
 @Suppress("unused")
 val spotifyRuntimePatch = bytecodePatch(
     name = "Spotify Runtime",
-    description = "Shared Spotify 9.2.14.22 runtime bootstrap: registers lifecycle callbacks, initializes Monet colors, handles Web Player startup and volume keys, injects playback wake/Wi-Fi permissions, and loads the injected Spotify helper classes.",
+    description = "REQUIRED and forced selected in Morphe Manager (cannot be deselected). Shared Spotify 9.2.14.22 runtime bootstrap: registers lifecycle callbacks, initializes Monet colors, handles Web Player startup and volume keys, injects playback wake/Wi-Fi permissions, and loads the injected Spotify helper classes. All Spotify mods require this patch to work.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
     category("Spotify")
+
+    availability { _, _ -> PatchAvailability.REQUIRED }
 
     dependsOn(spotifyPlaybackPermissionsPatch)
     extendWith("extensions/spotify.mpe")

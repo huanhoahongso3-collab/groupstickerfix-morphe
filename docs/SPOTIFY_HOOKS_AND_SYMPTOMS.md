@@ -6,10 +6,18 @@ version, and shows how to find the replacement smali again.
 
 Target for the current implementation: **Spotify `com.spotify.music` 9.2.14.22**.
 The implementation is split into independently selectable **direct Java bytecode
-patches** that must stay that way: `Spotify Runtime` (shared dependency
-loaded by every feature patch), `Spotify Monet Theme`, `Spotify RoundyUI`,
-`Spotify AdBlock`, `Spotify Web Player`, `Spotify Network Logger`,
+patches** that must stay that way: `Spotify Runtime` (**required, forced selected,
+and non-deselectable in Morphe Manager**; shared dependency loaded by every
+feature patch), `Spotify Monet Theme`, `Spotify RoundyUI`, `Spotify AdBlock`,
+`Spotify Web Player`, `Spotify Network Logger`,
 `Spotify Screenshot Restriction Bypass`, and `Spotify Anti-Detection`.
+
+> **Mandatory runtime:** `Spotify Runtime` declares
+> `availability { PatchAvailability.REQUIRED }`. Morphe Manager therefore locks
+> it on: it is always selected and the user cannot deselect it. All Spotify
+> feature patches depend on it, so **Spotify Runtime must remain selected for
+> any Spotify mod to work**. When patching with CLI or another tool that does not
+> enforce `REQUIRED`, explicitly include `Spotify Runtime` in the selection.
 
 - **Do not add Pine** to Spotify.
 - **Do not use `jadx`**. Decode the APK with **`apktool` only** and inspect the
@@ -94,7 +102,7 @@ bootstrap before any feature hook.
 
 | Observable symptom | First place to inspect |
 | --- | --- |
-| Patched app has no Spotify tweaks at all and no `[THEME_HOOK]` logs | **Bootstrap** (`SpotifyRuntime.init`), section 3. |
+| Patched app has no Spotify tweaks at all and no `[THEME_HOOK]` logs | **Bootstrap** (`SpotifyRuntime.init`), section 3; first confirm `Spotify Runtime` is included in the patch selection (Morphe Manager locks it on and prevents deselection). |
 | Ads still play or network requests appear in logcat untagged | **HTTP hook** `NativeHttpConnection.send`; if log appears but ad URL is not blocked, update URL rules. |
 | Network logger stays empty despite patch selected | HTTP hook not injected or wrong `HttpRequest` field names. |
 | Web Player selected but headers or device ID not spoofed | HTTP hook + missing captured `web_device_id` + field/header format changes. |
