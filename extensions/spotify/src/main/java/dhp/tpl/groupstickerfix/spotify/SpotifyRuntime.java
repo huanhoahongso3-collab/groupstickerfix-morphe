@@ -102,6 +102,9 @@ public final class SpotifyRuntime {
                     Log.i(TAG, "SpotifyRuntime: Activity ready: "
                             + activity.getClass().getSimpleName()
                             + " (pkg=" + activity.getPackageName() + ")");
+                    if (webPlayerEnabled) {
+                        SpotifyWebDialog.onHostForeground();
+                    }
                     if (webPlayerEnabled
                             && activity.getClass().getName().contains("MainActivity")) {
                         activity.runOnUiThread(new Runnable() {
@@ -116,10 +119,18 @@ public final class SpotifyRuntime {
                 }
 
                 @Override
-                public void onActivityPaused(Activity activity) {}
+                public void onActivityPaused(Activity activity) {
+                    if (webPlayerEnabled) {
+                        SpotifyWebDialog.onHostBackground();
+                    }
+                }
 
                 @Override
-                public void onActivityStopped(Activity activity) {}
+                public void onActivityStopped(Activity activity) {
+                    if (webPlayerEnabled) {
+                        SpotifyWebDialog.onHostBackground();
+                    }
+                }
 
                 @Override
                 public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}

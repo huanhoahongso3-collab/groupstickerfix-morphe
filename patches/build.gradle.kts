@@ -15,7 +15,7 @@ group = "dhp.tpl.groupstickerfix.morphe"
 patches {
     about {
         name = "GroupStickerFix Morphe Patches"
-        description = "Loads the installed GroupStickerFix Xposed module into non-root Messenger, Instagram, and Zalo APKs of any version, and applies modular built-in direct Spotify 9.2.14.22 patches (runtime, Monet, RoundyUI, AdBlock, Web Player, network logger, screenshot bypass, anti-detection) without Pine."
+        description = "Loads the installed GroupStickerFix Xposed module into non-root Messenger, Instagram, and Zalo APKs of any version, and applies modular built-in direct Spotify 9.2.14.22 patches (runtime, Monet, RoundyUI, AdBlock, background-resilient Web Player, network logger, screenshot bypass, anti-detection) without Pine."
         source = "https://github.com/huanhoahongso3-collab/groupstickerfix-morphe"
         author = "huanhoahongso3-collab"
         contact = "https://github.com/huanhoahongso3-collab/GroupStickerFix/issues"

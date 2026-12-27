@@ -24,7 +24,7 @@ Source files referenced throughout:
 
 | Area | File |
 | --- | --- |
-| Patch pipeline, 58 callsite wrappers, constructor/view/HTTP hooks | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyPatch.kt` |
+| Patch pipeline, 58 callsite wrappers, constructor/view/HTTP hooks, manifest playback permissions | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyPatch.kt` |
 | Ravelin / signature / integrity structural patches | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyAntiDetectionPatch.kt` |
 | Version lock | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/Constants.kt` (`COMPATIBILITY_SPOTIFY`) |
 | Runtime bootstrap, lifecycle, WebView auto-login, volume keys | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyRuntime.java` |
@@ -80,6 +80,10 @@ adb logcat -s RevancedXposed:* SpotifyWebDialog:* AndroidRuntime:E
 | `AdBlock: Sniping Audio Ad -> <url>` | WebView response interception replaced a web audio ad with the silent MP3. |
 | `SpotifyWebDialog: Widevine license rate limited (429 Too Many Requests)` | WebView playback limit diagnostic. |
 | `SpotifyWebDialog: Connect command refused (402 COMMAND_FAILED)` | WebView connect/playback command failure diagnostic. |
+| `SpotifyWebDialog: Acquired playback wake lock` / `Acquired playback Wi-Fi lock` | Background playback locks are held while the hidden WebView is alive. |
+| `SpotifyWebDialog: Wake lock unavailable` / `Wi-Fi lock unavailable` | Lock permission/service unavailable; check manifest resource patch and logcat exception detail. |
+| `SpotifyWebDialog: Renderer lost, rebuilding WebView` | Android killed the WebView renderer; the dialog is torn down and recreated after 1 second, restoring saved cookies and device ID. |
+| `SpotifyWebDialog: Recreating WebView after renderer loss` | The scheduled renderer rebuild ran. |
 
 If **none** of the expected `RevancedXposed` logs appear at all, suspect the
 bootstrap before any feature hook.
@@ -96,6 +100,8 @@ bootstrap before any feature hook.
 | Web Player selected but headers or device ID not spoofed | HTTP hook + missing captured `web_device_id` + field/header format changes. |
 | Login WebView never opens automatically | MainActivity class check, Web Player patch enable flag injection, lifecycle bootstrap. |
 | Web login does not capture device ID / cookies | `sp_dc` cookie domain/name, `/hobs_` URL interception, MainActivity auto-show. |
+| Web Player audio cuts out for seconds after leaving app, opening song picker, or switching songs | WebView background resilience: lifecycle background/foreground hooks, wake/Wi-Fi locks, `onResume`/`resumeTimers` keepalive, visibility spoofing, media element tracking/watchdog, and `opacity:0` hide CSS. Verify `SpotifyWebDialog` logs for lock acquisition/renderer loss. |
+| Web Player audio randomly mutes while UI still shows Pause | Media watchdog (`resilienceJs`/`watchdogJs`) should restore `muted=false` and `volume=1` on tracked/queried media elements; check page still exposes `[data-testid="control-button-playpause"]` or `navigator.mediaSession.playbackState` so `shouldPlay` can be detected. |
 | Monet selected but colors stay Spotify green / no recolor logs | Wrapper callsites not matching, constructor pairs not rewritten, or attach hook not firing. |
 | Some icons/tints stay untinted while backgrounds recolor | `PorterDuffColorFilter` constructor pair, or missing wrapper for an API not in the current 58-entry map (e.g. `Drawable.setTint`). |
 | RoundyUI selected but cards/images/sheets stay square | Roundy wrapper callsites, card constructor hook, `EncoreCard` class move, `onAttachedToWindow` hook, `BottomSheetBehavior` signature. |
@@ -642,11 +648,23 @@ File: `SpotifyRuntime.java`.
   preference.
 - On `onActivityCreated/Started/Resumed`, when Web Player is enabled, it installs
   a dynamic `Window.Callback` proxy wrapping `dispatchKeyEvent(KeyEvent)` for
-  volume keys. On resume it logs `SpotifyRuntime: Activity ready: ...` and
-  auto-shows the WebView dialog immediately when the activity class name
-  contains `MainActivity`.
+  volume keys. On resume it logs `SpotifyRuntime: Activity ready: ...`,
+  re-asserts the hidden WebView's timers/visibility/media watchdog via
+  `SpotifyWebDialog.onHostForeground()`, and auto-shows the WebView dialog
+  immediately when the activity class name contains `MainActivity`.
+- On `onActivityPaused`/`onActivityStopped` it calls
+  `SpotifyWebDialog.onHostBackground()`: the playback wake lock and Wi-Fi lock
+  stay held, `WebView.onResume()`/`resumeTimers()` are called, and the
+  visibility spoof and watchdog are injected again. This prevents Android from
+  pausing/throttling the hidden WebView while switching apps or opening the song
+  picker Activity.
 - On activity destruction it unwraps the callback and destroys the WebView
-  dialog if owned by that activity.
+  dialog only if owned by that activity (releasing locks and cancelling any
+  pending renderer rebuild). Another Activity (for example the song picker)
+  starting/stopping does not destroy the MainActivity-owned WebView.
+- The shared runtime resource patch also declares `WAKE_LOCK`,
+  `ACCESS_WIFI_STATE`, and `CHANGE_WIFI_STATE` in `AndroidManifest.xml` so the
+  playback locks are permitted on repackaged APKs.
 
 Symptoms and diagnosis:
 
@@ -696,15 +714,17 @@ Key behaviors and symptoms:
 
 | Behavior | Strings/routes used | Symptom if Spotify/web changes |
 | --- | --- | --- |
-| Create a 1×1 WebView dialog (debugging enabled, JS/dom storage/cookies/desktop UA, JS bridge `androidBridge`); it switches fullscreen for `accounts.spotify.com`/login URLs and back to 1×1 on `open.spotify.com` | `new WebView(activity)`, `androidBridge`, `toggleLayout(true/false)` | Dialog appears at wrong size or not at all; inspect `create()`, `toggleLayout`, and lifecycle auto-show condition. |
+| Create a 1×1 WebView dialog (debugging enabled, JS/dom storage/cookies/desktop UA, JS bridge `androidBridge`, `RENDERER_PRIORITY_IMPORTANT`, `setOffscreenPreRaster(true)`); it switches fullscreen for `accounts.spotify.com`/login URLs and back to 1×1 on `open.spotify.com` | `new WebView(activity)`, `setRendererPriorityPolicy`, `setOffscreenPreRaster`, `toggleLayout(true/false)` | Dialog appears at wrong size or not at all; inspect `create()`, `toggleLayout`, and lifecycle auto-show condition. Renderer may be waived/killed in background if priority/offscreen pre-raster is unavailable. |
 | Restore saved cookies or load login/open.spotify.com | Cookie string stored under `web_cookies`; URLs `https://open.spotify.com`, `https://accounts.spotify.com/login?continue=...` | Log `dhpOS: No saved cookies...` vs `Restored cookies...` tells path. If login page changes URL/markers, update `LOGIN_URL`, `OPEN_SPOTIFY`, UA rules. |
 | Capture Spotify cookies | `CookieManager.getCookie` for `https://open.spotify.com`, `https://accounts.spotify.com`, `https://spotify.com`; requires non-empty `sp_dc` | No `Found sp_dc cookie` log and cookies not saved; inspect whether cookie name/domain changed, update capture URLs/name. |
 | Intercept device ID | URL check `url.contains("/connect-state/v1/devices/hobs_")`; `handleDeviceCapture` looks for marker `/hobs_`, extracts ID, saves `web_device_id`, logs `Captured Device ID` and `Web Player Ready` | Web Player selected but no Web device ID: inspect logged network URLs/traffic; update URL marker/path. Existing `onIdFound` JS bridge can also save an ID if JS calls it. |
 | Capture Bearer token | Request header `Authorization: Bearer ...` on intercepted device URL | `Captured Token from Java header` absent; token is logged only (not persisted). |
-| Inject session/desktop JS and hide page | JS hooks `__morpheSessionHooked`, selector `[data-testid="control-button-playpause"]`, `spoofJs`, `injectHideCss` | WebView becomes visible/ugly or playback test logs `[W]play:nf`; update JS selectors/CSS in `SpotifyWebDialog.java`. |
+| Inject session/desktop JS and hide page | JS hooks `__morpheSessionHooked`, selector `[data-testid="control-button-playpause"]`, `spoofJs`, `injectHideCss` (`opacity:0` / `pointer-events:none`, not `display:none`, with duplicate style guard) | WebView becomes visible/ugly or playback test logs `[W]play:nf`; update JS selectors/CSS in `SpotifyWebDialog.java`. `display:none` can make Chromium suspend media pipelines, so keep opacity hiding. |
+| Keep WebView media alive in background / across song changes | `resilienceJs()` spoofs `document.hidden=false`, `visibilityState='visible'`, `hasFocus()=true`, suppresses `visibilitychange`, tracks `Audio`/`createElement`/`play` media elements, hooks media `volume` setter and `navigator.mediaSession.playbackState`, attaches media event listeners; `watchdogJs()` checks play/pause label or MediaSession state, unmutes/restores volume, and calls `play()` after 2 stalled ticks (~3s at 1.5s cadence) | Audio cuts out, stays muted, or doesn't resume after app/song switch; inspect page selector/label localization or MediaSession state, and verify `resilienceJs`/`watchdogJs` are injected on page start/finish and foreground/background. |
+| Recover killed renderer | `WebViewClient.onRenderProcessGone` logs `Renderer lost, rebuilding WebView`, destroys the dead dialog, and recreates it after 1 second if the owner Activity is alive | WebView disappears after renderer kill; check logcat and `rendererRebuildScheduled`/`RENDERER_REBUILD` handling in `SpotifyWebDialog.java`. |
 | Block Web ads/telemetry/assets | `AUDIO_AD_PREFIXES` (`adstudio`, `/ads/`, `/mp3-ad/`), `TELEMETRY_MARKERS`, `EVENT_PATHS`, `BLOCKED_ASSET_EXTENSIONS`, CSS hide | Web audio ads play or telemetry loads; logs `AdBlock: Sniping Audio Ad -> <url>` confirm audio path. Add new markers in Java. |
 | Widevine/connect diagnostics | HTTP 429 on URL containing `widevine-license`; HTTP 402 on URL containing `player/command` | Logs show rate-limit/command refusal; adjust if endpoints change. |
-| Keepalive | Evaluates `1+1` every 2 seconds while dialog exists | Web playback stops/idles if keepalive removed; not a smali hook. |
+| Keepalive | Every 1.5 seconds calls `WebView.onResume()`, `resumeTimers()`, and evaluates the media watchdog while the dialog exists; holds `PARTIAL_WAKE_LOCK` and `WIFI_MODE_FULL_HIGH_PERF` Wi-Fi lock for the dialog lifetime | Web playback stops/idles or gets throttled if keepalive/locks are removed; not a smali hook. Lock logs appear once when acquired and are released on dialog teardown. |
 
 WebView logcat smoke sequence (fresh login, then next launch):
 
@@ -718,6 +738,8 @@ SpotifyWebConnect: Successfully saved Web Device ID: hobs_...
 Web Player Ready
 
 # Later launch with saved cookies:
+SpotifyWebDialog: Acquired playback wake lock
+SpotifyWebDialog: Acquired playback Wi-Fi lock
 dhpOS: Restored cookies, loading open.spotify.com...
 ```
 
@@ -765,7 +787,9 @@ symptom:
 
 ## 10. Version-port checklist
 
-1. Decode the new APK with `apktool` into a fresh temp directory.
+1. Decode the new APK with `apktool` into a fresh temp directory. Keep the
+   Spotify manifest resource patch that adds `WAKE_LOCK`, `ACCESS_WIFI_STATE`,
+   and `CHANGE_WIFI_STATE` if the new manifest does not already declare them.
 2. Use the symptom table above to identify which groups changed.
 3. Re-find every failing key with the grep/`new-instance`/hierarchy recipes and
    update constants/keys in `SpotifyPatch.kt` and structural fingerprints in

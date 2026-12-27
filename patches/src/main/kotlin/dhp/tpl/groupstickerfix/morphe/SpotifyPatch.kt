@@ -6,6 +6,7 @@ import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.resourcePatch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import com.android.tools.smali.dexlib2.Opcode
@@ -18,6 +19,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
+import org.w3c.dom.Element
 
 private const val SPOTIFY_EXT_CLASS_PREFIX = "Ldhp/tpl/groupstickerfix/spotify/"
 private const val WEB_APP_CLASS_PREFIX = "Lapp/morphe/extension/spotify/"
@@ -29,6 +31,13 @@ private const val SPOTIFY_GUARDS_CLASS = "Ldhp/tpl/groupstickerfix/spotify/Spoti
 private const val SPOTIFY_HTTP_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyHttp;"
 private const val SPOTIFY_COLOR_DRAWABLE_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyColorDrawable;"
 private const val SPOTIFY_PORTER_DUFF_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyPorterDuffColorFilter;"
+
+private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+private val SPOTIFY_PLAYBACK_PERMISSIONS = listOf(
+    "android.permission.WAKE_LOCK",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.CHANGE_WIFI_STATE",
+)
 
 private const val SPOTIFY_APPLICATION_CLASS = "Lcom/spotify/music/SpotifyApplication;"
 private const val MATERIAL_CARD_VIEW_CLASS = "Lcom/google/android/material/card/MaterialCardView;"
@@ -330,15 +339,44 @@ private val CARD_CONSTRUCTOR_HOOKS = mapOf(
     ENCORE_CARD_CLASS to "${SPOTIFY_ROUNDY_CLASS}->afterEncoreCardInit(Landroid/view/View;)V",
 )
 
+private val spotifyPlaybackPermissionsPatch = resourcePatch {
+    execute {
+        document("AndroidManifest.xml").use { doc ->
+            val manifest = doc.documentElement
+            val applications = doc.getElementsByTagName("application")
+            val application = if (applications.length > 0) applications.item(0) as? Element else null
+            val declared = HashSet<String>()
+            val existing = doc.getElementsByTagName("uses-permission")
+            for (index in 0 until existing.length) {
+                val node = existing.item(index) as? Element ?: continue
+                val name = node.getAttributeNS(ANDROID_NS, "name")
+                    .ifEmpty { node.getAttribute("android:name") }
+                if (name.isNotEmpty()) declared.add(name)
+            }
+            for (permission in SPOTIFY_PLAYBACK_PERMISSIONS) {
+                if (permission in declared) continue
+                val permissionEl = doc.createElement("uses-permission")
+                permissionEl.setAttribute("android:name", permission)
+                if (application != null) {
+                    manifest.insertBefore(permissionEl, application)
+                } else {
+                    manifest.appendChild(permissionEl)
+                }
+            }
+        }
+    }
+}
+
 @Suppress("unused")
 val spotifyRuntimePatch = bytecodePatch(
     name = "Spotify Runtime",
-    description = "Shared Spotify 9.2.14.22 runtime bootstrap: registers lifecycle callbacks, initializes Monet colors, handles Web Player startup and volume keys, and loads the injected Spotify helper classes.",
+    description = "Shared Spotify 9.2.14.22 runtime bootstrap: registers lifecycle callbacks, initializes Monet colors, handles Web Player startup and volume keys, injects playback wake/Wi-Fi permissions, and loads the injected Spotify helper classes.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
     category("Spotify")
 
+    dependsOn(spotifyPlaybackPermissionsPatch)
     extendWith("extensions/spotify.mpe")
 
     execute {
@@ -399,7 +437,7 @@ val spotifyAdBlockPatch = bytecodePatch(
 @Suppress("unused")
 val spotifyWebPlayerPatch = bytecodePatch(
     name = "Spotify Web Player",
-    description = "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests, keeps playback volume local, and automatically opens the WebView login at startup.",
+    description = "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests, keeps playback volume local, automatically opens the WebView login at startup, and keeps WebView playback alive across app/song switches with wake/Wi-Fi locks, JS visibility spoofing, a media watchdog, and renderer recovery.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)

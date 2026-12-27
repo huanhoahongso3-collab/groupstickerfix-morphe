@@ -41,6 +41,20 @@ Instead of re-implementing every hook as fragile static smali patches, this bund
 
 > Tested module targets in `GroupStickerFix`: Messenger 587–590, Instagram 458, Zalo 26.10.02 / 26.12.01. Other versions rely on GroupStickerFix's DexKit fingerprints matching at runtime.
 
+## Switch Spotify Playback to Web Player
+
+After patching Spotify and selecting the **Spotify Web Player** patch in Morphe:
+
+1. **Launch the patched Spotify app.** The WebView login opens automatically on first run. Sign in with your Spotify account and complete any captcha/2FA steps; the WebView minimizes itself to a hidden 1×1 view once you reach `open.spotify.com`.
+2. **Start playing a track** in Spotify so the connect session is active.
+3. Open **Now Playing** and tap the **Devices / Connect** icon (the speaker/device icon).
+4. Select the **Web Player** device in the device list. It may appear as **Web Player**, **Web browser**, **Chrome**, or a computer/web device belonging to the patched app. Playback now goes through the hidden WebView.
+5. **To switch back or re-select it later**, open Now Playing → **Devices** again and choose **Web Player**. You can switch between your phone and Web Player at any time; the app UI stays on your phone while the audio stream is rendered by WebView.
+
+The WebView playback session is kept alive in the background: it acquires partial wake and Wi-Fi locks while active, keeps WebView timers resumed, spoofs page visibility so Spotify Web Player does not pause when the app is backgrounded or when you open the song picker, and runs a media watchdog that unmutes/restores volume and resumes stalled playback. If the WebView renderer is killed by Android, the hidden WebView is rebuilt automatically and restores your saved session. For best results, disable aggressive battery optimization/background limits for Spotify on OEM ROMs (Xiaomi/HyperOS, Oppo/ColorOS, Vivo/OriginOS, Samsung) so the app process itself is not frozen or killed by the system.
+
+> If audio ever stops, gets muted, or switches back to the phone speaker after a device change, open **Now Playing → Devices** and select **Web Player** again. You do not need to log in again; cookies and device ID are saved in `spotify_prefs`.
+
 ## How It Works
 
 ### Messenger / Instagram / Zalo
@@ -61,9 +75,10 @@ Instead of re-implementing every hook as fragile static smali patches, this bund
    - **Monet Theme**: color transforms (`ColorDrawable`, `GradientDrawable`, `Paint`, `Canvas`, `Window`, `TextView`, resources/typed arrays, etc.), constructor pairs, and View attach hooks.
    - **RoundyUI**: shape/radius hooks (`ImageView`, `CardView`, `MaterialCardView`, `EncoreCard`, `Outline`, `Canvas`, `Path`, `ArtworkView`, `BottomSheetBehavior`), card constructor hooks, and View attach hooks.
    - **AdBlock / Web Player / Network Logger**: each selected patch injects its own `NativeHttpConnection.send` hook; Web Player also guards `MediaSession.setPlaybackToRemote` and auto-opens the WebView login at startup.
+   - **Playback permissions**: the shared runtime resource patch ensures `WAKE_LOCK`, `ACCESS_WIFI_STATE`, and `CHANGE_WIFI_STATE` are declared in the patched manifest for background WebView playback locks.
    - **Screenshot Restriction Bypass**: `Window.setFlags`, `Window.addFlags`, and `SurfaceView.setSecure`.
    - **Anti-Detection**: structural Ravelin/signature/integrity patches plus `Class.forName`, DNS, and preference-clearing wrappers.
-3. **Runtime WebView** — When the Web Player patch is selected, the WebView login opens automatically at startup with no runtime settings step. It captures Spotify web cookies/device ID, restores sessions, and injects the Web Player session/playback hooks without Pine.
+3. **Runtime WebView** — When the Web Player patch is selected, the WebView login opens automatically at startup with no runtime settings step. It captures Spotify web cookies/device ID, restores sessions, and injects the Web Player session/playback hooks without Pine. During activity background/foreground transitions the runtime keeps WebView timers and renderer priority active, acquires playback wake/Wi-Fi locks, injects visibility spoofing and media tracking, runs a 1.5-second watchdog that restores muted/zero volume and retries paused playback while the UI still shows Pause, and rebuilds the hidden WebView if its renderer process is killed. The hidden page uses `opacity:0` instead of `display:none` so Chromium does not suspend its media pipeline.
 4. **Constructors & views** — Monet rewrites `ColorDrawable`/`PorterDuffColorFilter` construction pairs to injected subclasses; Monet and RoundyUI inject their own `onAttachedToWindow` hooks; RoundyUI injects card constructor and bottom-sheet layout hooks.
 
 ## Finding Spotify Hooks by Symptom
@@ -77,7 +92,7 @@ It covers:
 - Bootstrap (`Application.attachBaseContext`/`onCreate`) and `NativeHttpConnection.send` (AdBlock, Web Playback spoofing, network logger).
 - All 58 callsite wrappers for Monet, RoundyUI, and always-on guards, plus constructor pairs, card/artwork/BottomSheet hooks, and `onAttachedToWindow` view hooks.
 - Ravelin/integrity structural fingerprints, exact strings, and early-return behavior.
-- Runtime bootstrap, Web Player WebView auto-login, volume-key handling, and the WebView cookie/device-ID flow.
+- Runtime bootstrap, background/foreground WebView lifecycle, volume-key handling, Web Player auto-login, cookie/device-ID capture, and playback-resilience (locks, watchdog, renderer recovery).
 - Intentionally skipped/unmapped upstream hooks and a version-port checklist.
 
 Quick rules: decode the target APK with **apktool only** (do not use `jadx`), never add Pine to Spotify, keep `extensions/extension/` untouched, and rediscover smali from the symptom, log tag, stable strings, and framework callsite patterns rather than relying on old obfuscated class names.
