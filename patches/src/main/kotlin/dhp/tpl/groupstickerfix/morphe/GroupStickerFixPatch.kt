@@ -98,10 +98,11 @@ private val groupStickerFixResourcePatch = createModuleResourcePatch(Constants.M
 @Suppress("unused")
 val groupStickerFixPatch = bytecodePatch(
     name = "GroupStickerFix (Non-Root Module Loader)",
-    description = "Loads the installed GroupStickerFix Xposed module (dhp.tpl.groupstickerfix) into non-root Messenger, Instagram, or Zalo using Pine. Works with any app version supported by DexKit.",
+    description = "Loads the installed GroupStickerFix Xposed module (dhp.tpl.groupstickerfix) into non-root Facebook, Messenger, Instagram, or Zalo using Pine. Works with any app version supported by DexKit.",
     default = true
 ) {
     compatibleWith(
+        Constants.COMPATIBILITY_FACEBOOK,
         Constants.COMPATIBILITY_MESSENGER,
         Constants.COMPATIBILITY_INSTAGRAM,
         Constants.COMPATIBILITY_ZALO,

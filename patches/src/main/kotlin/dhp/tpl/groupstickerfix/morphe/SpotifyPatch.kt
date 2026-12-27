@@ -470,7 +470,7 @@ val spotifyAdBlockPatch = bytecodePatch(
 @Suppress("unused")
 val spotifyWebPlayerPatch = bytecodePatch(
     name = "Spotify Web Player",
-    description = "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests, keeps playback volume local, automatically opens the WebView login at startup, persists/restores per-origin WebView login cookies across app restarts, enables Google password autofill in the login WebView, clears all saved WebView login data automatically when Spotify logs out, and keeps WebView playback alive across app/system switches with a media foreground service, wake/Wi-Fi locks, visibility-proof WebView subclass, JS visibility/focus/blur spoofing, media watchdog recovery, system/network/audio hooks, activity handoff, configuration-change preservation, and renderer recovery.",
+    description = "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests, keeps playback volume local, automatically opens the WebView login at startup, persists/restores per-origin WebView login cookies across app restarts, enables Google password autofill in the Activity-context login/popup WebViews (including fullscreen focus for Spotify and Google login hosts), clears all saved WebView login data automatically when Spotify logs out, and keeps WebView playback alive across app/system switches with a media foreground service, wake/Wi-Fi locks, visibility-proof/detach-suppressing WebView subclass, JS visibility/focus/blur spoofing, active-playback/progress-based media unmute/volume forcing and Web Audio context resume, system/network/audio hooks, config-change/host-handoff/detached host-destroy WebView preservation, and renderer recovery.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)

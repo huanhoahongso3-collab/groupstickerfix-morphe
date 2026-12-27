@@ -185,8 +185,8 @@ public final class SpotifyWebDialog {
             if (!transferPending) return;
             transferPending = false;
             if (webView == null || dialog != null) return;
-            Log.w(LOG_TAG, "SpotifyWebDialog: WebView transfer timed out, stopping playback");
-            destroyNow(false, "transfer timeout");
+            Log.w(LOG_TAG, "SpotifyWebDialog: WebView still detached after transfer timeout, keeping playback alive");
+            reassertPlayback("detached transfer timeout", false);
         }
     };
     private static final Runnable IDLE_RELEASE = new Runnable() {
@@ -369,7 +369,8 @@ public final class SpotifyWebDialog {
                     transferWebView(next, "host handoff");
                     return;
                 }
-                destroyNow(false, activity.isFinishing() ? "host finishing" : "host destroyed");
+                Log.i(LOG_TAG, "SpotifyWebDialog: Keeping WebView playback alive after host Activity destroyed");
+                transferWebView(null, activity.isFinishing() ? "host finishing" : "host destroyed");
             }
         });
     }
@@ -751,6 +752,9 @@ public final class SpotifyWebDialog {
     private static void destroyWebView(WebView view) {
         if (view == null) return;
         try {
+            if (view instanceof ResilientWebView) {
+                ((ResilientWebView) view).setDestroying(true);
+            }
             ViewParent parent = view.getParent();
             if (parent instanceof ViewGroup) {
                 ((ViewGroup) parent).removeView(view);
@@ -830,8 +834,29 @@ public final class SpotifyWebDialog {
      * backgrounded, occluded by another app, or its window visibility is toggled by the system.
      */
     private static final class ResilientWebView extends WebView {
+        private boolean destroying;
+
         ResilientWebView(Context context) {
             super(context);
+        }
+
+        void setDestroying(boolean value) {
+            destroying = value;
+        }
+
+        @Override
+        public int getVisibility() {
+            return View.VISIBLE;
+        }
+
+        @Override
+        public int getWindowVisibility() {
+            return View.VISIBLE;
+        }
+
+        @Override
+        public boolean isShown() {
+            return true;
         }
 
         @Override
@@ -847,6 +872,14 @@ public final class SpotifyWebDialog {
         @Override
         public void onWindowFocusChanged(boolean hasWindowFocus) {
             super.onWindowFocusChanged(true);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            if (!destroying) return;
+            try {
+                super.onDetachedFromWindow();
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -897,7 +930,7 @@ public final class SpotifyWebDialog {
 
         Context appContext = activity.getApplicationContext();
         if (appContext == null) appContext = activity;
-        final WebView view = new ResilientWebView(appContext);
+        final WebView view = new ResilientWebView(activity);
         view.setFocusable(true);
         view.setFocusableInTouchMode(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -966,6 +999,11 @@ public final class SpotifyWebDialog {
     private static void loadWebViewUrl(WebView view, String url) {
         if (view == null || url == null || url.isEmpty()) return;
         applyUserAgent(view, url);
+        if (isLoginUrl(url)) {
+            toggleLayout(true);
+        } else if (url.startsWith(OPEN_SPOTIFY)) {
+            toggleLayout(false);
+        }
         view.loadUrl(url);
     }
 
@@ -1149,16 +1187,45 @@ public final class SpotifyWebDialog {
         d.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface dlg) {
-                if (dialog == d) {
-                    dialog = null;
-                    Activity fallback = resolveRebuildActivity();
-                    boolean preserve = wasStarted && fallback != null;
-                    cleanupResources(preserve);
-                    if (preserve) {
-                        rendererRebuildScheduled = true;
-                        rendererRebuildActivity = fallback;
-                        MAIN_HANDLER.postDelayed(RENDERER_REBUILD, 500L);
+                if (dialog != d) return;
+                dialog = null;
+                WebView preserved = webView;
+                if (preserved == null || !wasStarted) {
+                    layout = null;
+                    progressBar = null;
+                    ownerActivity = null;
+                    cleanupResources(false);
+                    return;
+                }
+                Activity fallback = resolveRebuildActivity();
+                Log.w(LOG_TAG, "SpotifyWebDialog: Dialog dismissed unexpectedly, preserving WebView playback");
+                try {
+                    ViewParent parent = preserved.getParent();
+                    if (parent instanceof ViewGroup) {
+                        ((ViewGroup) parent).removeView(preserved);
                     }
+                } catch (Throwable ignored) {}
+                flushCookies(preserved.getContext());
+                try {
+                    preserved.onResume();
+                    preserved.resumeTimers();
+                } catch (Throwable ignored) {}
+                layout = null;
+                progressBar = null;
+                ownerActivity = null;
+                reassertPlayback("dialog dismissed", false);
+                if (fallback != null && isUsable(fallback)) {
+                    final Activity target = fallback;
+                    MAIN_HANDLER.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            attachExisting(target, "dialog dismissed");
+                        }
+                    });
+                } else {
+                    MAIN_HANDLER.removeCallbacks(TRANSFER_TIMEOUT);
+                    transferPending = true;
+                    MAIN_HANDLER.postDelayed(TRANSFER_TIMEOUT, TRANSFER_TIMEOUT_MS);
                 }
             }
         });
@@ -1304,8 +1371,18 @@ public final class SpotifyWebDialog {
         return endsWithDomain(host, "accounts.spotify.com")
                 || endsWithDomain(host, "accounts.scdn.co")
                 || endsWithDomain(host, "google.com")
+                || endsWithDomain(host, "googleusercontent.com")
                 || endsWithDomain(host, "gstatic.com")
                 || endsWithDomain(host, "recaptcha.net");
+    }
+
+    private static boolean isLoginUrl(String url) {
+        if (url == null) return false;
+        if (isLoginHost(host(url))) return true;
+        String lower = url.toLowerCase(Locale.ROOT);
+        return lower.contains("/login")
+                || lower.contains("/signin")
+                || lower.contains("accounts.spotify.com");
     }
 
     private static boolean shouldSkip(String url, String previousUrl) {
@@ -1407,7 +1484,7 @@ public final class SpotifyWebDialog {
                  + "    win.__morpheHeartbeat=setInterval(function(){\n"
                  + "      try{setVis();}catch(e){}\n"
                  + "      try{if(win.__morpheWatchdog)win.__morpheWatchdog();}catch(e){}\n"
-                 + "    },2000);\n"
+                 + "    },1000);\n"
                  + "  }\n"
                  + "  try{\n"
                  + "    var stop=function(e){try{e.stopImmediatePropagation();}catch(x){}};\n"
@@ -1434,12 +1511,24 @@ public final class SpotifyWebDialog {
                  + "  }catch(e){}\n"
                  + "  win.__morpheMedia=win.__morpheMedia||[];\n"
                  + "  var media=win.__morpheMedia;\n"
-                 + "  var fix=function(m){\n"
+                 + "  var isActive=function(m){\n"
+                 + "    try{return !!(m&&!m.paused&&!m.ended);}catch(e){return false;}\n"
+                 + "  };\n"
+                 + "  var wantsSound=function(m){\n"
+                 + "    try{\n"
+                 + "      if(isActive(m))return true;\n"
+                 + "      if(win.__morpheShouldPlay&&win.__morpheShouldPlay())return true;\n"
+                 + "      var now=Date.now();\n"
+                 + "      if(win.__morpheProgressAt&&now-win.__morpheProgressAt<3000)return true;\n"
+                 + "      return false;\n"
+                 + "    }catch(e){return false;}\n"
+                 + "  };\n"
+                 + "  var fix=function(m,force){\n"
                  + "    try{\n"
                  + "      if(!m)return;\n"
-                 + "      if(win.__morpheShouldPlay&&win.__morpheShouldPlay()){\n"
-                 + "        if(m.volume<0.01)m.volume=1;\n"
-                 + "        if(m.muted)m.muted=false;\n"
+                 + "      if(force||wantsSound(m)){\n"
+                 + "        try{if(m.volume<0.01)m.volume=1;}catch(e){}\n"
+                 + "        try{if(m.muted)m.muted=false;}catch(e){}\n"
                  + "      }\n"
                  + "    }catch(e){}\n"
                  + "  };\n"
@@ -1447,7 +1536,7 @@ public final class SpotifyWebDialog {
                  + "  var recover=function(m){\n"
                  + "    try{\n"
                  + "      if(!m)return;\n"
-                 + "      if(!win.__morpheShouldPlay||!win.__morpheShouldPlay())return;\n"
+                 + "      if(!wantsSound(m))return;\n"
                  + "      var now=Date.now();\n"
                  + "      if(m.__morpheRecoverAt&&now-m.__morpheRecoverAt<5000)return;\n"
                  + "      m.__morpheRecoverAt=now;\n"
@@ -1461,8 +1550,12 @@ public final class SpotifyWebDialog {
                  + "    try{\n"
                  + "      if(!m||media.indexOf(m)>=0)return;\n"
                  + "      media.push(m);\n"
-                 + "      ['playing','play','volumechange','pause','stalled','waiting','seeking','seeked'].forEach(function(ev){\n"
-                 + "        try{m.addEventListener(ev,function(){fix(m);},true);}catch(e){}\n"
+                 + "      ['playing','play','volumechange','pause','stalled','waiting','seeking','seeked','timeupdate','canplay','canplaythrough','durationchange','loadedmetadata'].forEach(function(ev){\n"
+                 + "        try{\n"
+                 + "          m.addEventListener(ev,function(){\n"
+                 + "            try{if(ev==='playing'||ev==='play')fix(m,true);else fix(m);}catch(e){}\n"
+                 + "          },true);\n"
+                 + "        }catch(e){}\n"
                  + "      });\n"
                  + "      try{m.addEventListener('error',function(){recover(m);},true);}catch(e){}\n"
                  + "    }catch(e){}\n"
@@ -1473,13 +1566,16 @@ public final class SpotifyWebDialog {
                  + "    if(p&&!p.__morphePlayHooked){\n"
                  + "      p.__morphePlayHooked=true;\n"
                  + "      var op=p.play;\n"
-                 + "      p.play=function(){track(this);return op.apply(this,arguments);};\n"
+                 + "      p.play=function(){\n"
+                 + "        try{track(this);fix(this,true);win.__morpheIntentAt=Date.now();}catch(e){}\n"
+                 + "        return op.apply(this,arguments);\n"
+                 + "      };\n"
                  + "    }\n"
                  + "  }catch(e){}\n"
                  + "  try{\n"
                  + "    if(win.Audio&&!win.Audio.__morpheHooked){\n"
                  + "      var OA=win.Audio;\n"
-                 + "      var NA=function(src){var a=new OA(src);track(a);return a;};\n"
+                 + "      var NA=function(src){var a=new OA(src);try{track(a);}catch(e){}return a;};\n"
                  + "      NA.prototype=OA.prototype;\n"
                  + "      NA.__morpheHooked=true;\n"
                  + "      win.Audio=NA;\n"
@@ -1507,7 +1603,11 @@ public final class SpotifyWebDialog {
                  + "        configurable:true,\n"
                  + "        get:vs.get,\n"
                  + "        set:function(v){\n"
-                 + "          try{if(win.__morpheShouldPlay&&win.__morpheShouldPlay()&&(v===0||v<0.01))v=1;}catch(e){}\n"
+                 + "          try{\n"
+                 + "            if(v===0||v<0.01){\n"
+                 + "              if(isActive(this)||(win.__morpheShouldPlay&&win.__morpheShouldPlay()))v=1;\n"
+                 + "            }\n"
+                 + "          }catch(e){}\n"
                  + "          return vs.set.call(this,v);\n"
                  + "        }\n"
                  + "      });\n"
@@ -1521,7 +1621,9 @@ public final class SpotifyWebDialog {
                  + "        configurable:true,\n"
                  + "        get:mdes.get,\n"
                  + "        set:function(v){\n"
-                 + "          try{if(v&&win.__morpheShouldPlay&&win.__morpheShouldPlay())v=false;}catch(e){}\n"
+                 + "          try{\n"
+                 + "            if(v&&(isActive(this)||(win.__morpheShouldPlay&&win.__morpheShouldPlay())))v=false;\n"
+                 + "          }catch(e){}\n"
                  + "          return mdes.set.call(this,v);\n"
                  + "        }\n"
                  + "      });\n"
@@ -1541,13 +1643,47 @@ public final class SpotifyWebDialog {
                  + "      }\n"
                  + "    }\n"
                  + "  }catch(e){}\n"
+                 + "  try{\n"
+                 + "    var AC=win.AudioContext||win.webkitAudioContext;\n"
+                 + "    if(AC&&!AC.__morpheHooked){\n"
+                 + "      var OAC=AC;\n"
+                 + "      var NAC=function(){\n"
+                 + "        var args=Array.prototype.slice.call(arguments);\n"
+                 + "        var ctx=new (Function.prototype.bind.apply(OAC,[null].concat(args)))();\n"
+                 + "        try{\n"
+                 + "          win.__morpheAudioContexts=win.__morpheAudioContexts||[];\n"
+                 + "          win.__morpheAudioContexts.push(ctx);\n"
+                 + "          ctx.addEventListener('statechange',function(){\n"
+                 + "            try{if(ctx.state==='suspended'&&win.__morpheShouldPlay&&win.__morpheShouldPlay())ctx.resume();}catch(e){}\n"
+                 + "          });\n"
+                 + "        }catch(e){}\n"
+                 + "        return ctx;\n"
+                 + "      };\n"
+                 + "      NAC.prototype=OAC.prototype;\n"
+                 + "      try{Object.setPrototypeOf(NAC,OAC);}catch(e){}\n"
+                 + "      NAC.__morpheHooked=true;\n"
+                 + "      win.AudioContext=NAC;\n"
+                 + "      if(win.webkitAudioContext)win.webkitAudioContext=NAC;\n"
+                 + "    }\n"
+                 + "  }catch(e){}\n"
                  + "}\n"
                  + "win.__morpheShouldPlay=function(){\n"
                  + "  try{\n"
                  + "    var btn=doc.querySelector('[data-testid=\"control-button-playpause\"]');\n"
                  + "    var label=btn?((btn.getAttribute('aria-label')||'')+' '+(btn.getAttribute('title')||'')):'';\n"
                  + "    if(/(paus|jeda|pozastav|tauko|sz\\u00fcnet|t\\u1ea1m d\\u1eebng|d\\u1eebng|duraklat|\\u043f\\u0430\\u0443\\u0437\\u0430|\\u4e00\\u6642\\u505c\\u6b62|\\uc77c\\uc2dc\\uc911\\uc9c0|\\u6682\\u505c|\\u66ab\\u505c|\\u0625\\u064a\\u0642\\u0627\\u0641|\\u0930\\u094b\\u0915\\u0947\\u0902|\\u03c0\\u03b1\\u03cd\\u03c3\\u03b7|\\u05d4\\u05e9\\u05d4\\u05d4|\\u0e2b\\u0e22\\u0e38\\u0e14\\u0e0a\\u0e31\\u0e48\\u0e27\\u0e04\\u0e23\\u0e32\\u0e27)/i.test(label))return true;\n"
-                 + "    if(/(play|reproduc|reproduz|abspiel|wiedergabe|lecture|\\u00f6rat|ch\\u01a1i|ph\\u00e1t|\\u0441\\u043b\\u0443\\u0448\\u0430\\u0442\\u044c|\\u518d\\u751f|\\uc7ac\\uc0dd|\\u64ad\\u653e|\\u062a\\u0634\\u063a\\u064a\\u0644|\\u091a\\u0932\\u093e\\u090f\\u0902)/i.test(label))return false;\n"
+                 + "  }catch(e){}\n"
+                 + "  try{\n"
+                 + "    var arr=win.__morpheMedia||[];\n"
+                 + "    for(var i=0;i<arr.length;i++){\n"
+                 + "      var m=arr[i];\n"
+                 + "      if(m&&!m.paused&&!m.ended)return true;\n"
+                 + "    }\n"
+                 + "  }catch(e){}\n"
+                 + "  try{\n"
+                 + "    var btn2=doc.querySelector('[data-testid=\"control-button-playpause\"]');\n"
+                 + "    var label2=btn2?((btn2.getAttribute('aria-label')||'')+' '+(btn2.getAttribute('title')||'')):'';\n"
+                 + "    if(/(play|reproduc|reproduz|abspiel|wiedergabe|lecture|\\u00f6rat|ch\\u01a1i|ph\\u00e1t|\\u0441\\u043b\\u0443\\u0448\\u0430\\u0442\\u044c|\\u518d\\u751f|\\uc7ac\\uc0dd|\\u64ad\\u653e|\\u062a\\u0634\\u063a\\u064a\\u0644|\\u091a\\u0932\\u093e\\u090f\\u0902)/i.test(label2))return false;\n"
                  + "  }catch(e){}\n"
                  + "  try{\n"
                  + "    if(win.__morphePlaybackState==='playing')return true;\n"
@@ -1574,32 +1710,39 @@ public final class SpotifyWebDialog {
                  + "      var m=media[i];\n"
                  + "      if(!m)continue;\n"
                  + "      try{\n"
-                 + "        if(shouldPlay){\n"
-                 + "          if(m.volume<0.01)m.volume=1;\n"
-                 + "          if(m.muted)m.muted=false;\n"
-                 + "          if(m.error&&win.__morpheRecoverMedia)win.__morpheRecoverMedia(m);\n"
-                 + "        }\n"
-                 + "        if(!m.paused&&!m.ended){anyPlaying=true;if(!m.muted&&m.volume>0.01)audible=true;}\n"
-                 + "        if(m.readyState>=2&&!m.ended&&(m.currentSrc||m.src))candidate=true;\n"
-                 + "        if(shouldPlay&&!m.paused&&!m.ended){\n"
+                 + "        var active=!m.paused&&!m.ended;\n"
+                 + "        if(active){\n"
+                 + "          anyPlaying=true;\n"
                  + "          var t=m.currentTime;\n"
                  + "          if(typeof m.__morpheTime==='number'){\n"
-                 + "            if(t>m.__morpheTime+0.05){m.__morpheProgressAt=now;m.__morpheStuck=0;}\n"
+                 + "            if(t>m.__morpheTime+0.05){m.__morpheProgressAt=now;win.__morpheProgressAt=now;m.__morpheStuck=0;}\n"
                  + "            else m.__morpheStuck=(m.__morpheStuck||0)+1;\n"
                  + "          }\n"
                  + "          m.__morpheTime=t;\n"
                  + "          if(!m.__morpheProgressAt)m.__morpheProgressAt=now;\n"
+                 + "          if(m.volume<0.01||m.muted)win.__morpheFixMedia(m,true);\n"
+                 + "          else if(shouldPlay)win.__morpheFixMedia(m,false);\n"
+                 + "          if(m.error&&win.__morpheRecoverMedia)win.__morpheRecoverMedia(m);\n"
+                 + "          if(!m.muted&&m.volume>0.01)audible=true;\n"
                  + "          if(m.__morpheStuck>=4){\n"
                  + "            m.__morpheStuck=0;\n"
                  + "            try{var sp=m.play();if(sp&&sp.catch)sp.catch(function(){});}catch(e){}\n"
                  + "          }\n"
                  + "        }else{\n"
+                 + "          if(shouldPlay)win.__morpheFixMedia(m,false);\n"
                  + "          m.__morpheTime=undefined;\n"
-                 + "          m.__morpheProgressAt=undefined;\n"
                  + "          m.__morpheStuck=0;\n"
                  + "        }\n"
+                 + "        if(m.readyState>=2&&!m.ended&&(m.currentSrc||m.src))candidate=true;\n"
                  + "      }catch(e){}\n"
                  + "    }\n"
+                 + "    try{\n"
+                 + "      var ctxs=win.__morpheAudioContexts||[];\n"
+                 + "      for(var c=0;c<ctxs.length;c++){\n"
+                 + "        var ctx=ctxs[c];\n"
+                 + "        if(ctx&&ctx.state==='suspended'&&shouldPlay){try{ctx.resume();}catch(e){}}\n"
+                 + "      }\n"
+                 + "    }catch(e){}\n"
                  + "    if(shouldPlay&&(!anyPlaying||!audible)&&candidate)win.__morpheStall=(win.__morpheStall||0)+1;\n"
                  + "    else if(shouldPlay&&anyPlaying&&!audible)win.__morpheStall=1;\n"
                  + "    else win.__morpheStall=0;\n"
@@ -1717,10 +1860,9 @@ public final class SpotifyWebDialog {
             lastUrl = url == null ? "" : url;
             captureCookies(context);
             evaluateJs(view, resilienceJs());
-            if (url != null && (url.contains("accounts.spotify.com") || url.contains("/login"))) {
+            if (isLoginUrl(url)) {
                 toggleLayout(true);
-            }
-            if (url != null && url.startsWith(OPEN_SPOTIFY)) {
+            } else if (url != null && url.startsWith(OPEN_SPOTIFY)) {
                 toggleLayout(false);
                 injectSessionJs(view);
                 injectHideCss(view);
@@ -1733,7 +1875,9 @@ public final class SpotifyWebDialog {
         public void onPageFinished(WebView view, String url) {
             mainFrameFailed = false;
             lastUrl = url == null ? "" : url;
-            if (url != null && url.startsWith(OPEN_SPOTIFY)) {
+            if (isLoginUrl(url)) {
+                toggleLayout(true);
+            } else if (url != null && url.startsWith(OPEN_SPOTIFY)) {
                 toggleLayout(false);
                 injectHideCss(view);
             }
@@ -1906,16 +2050,20 @@ public final class SpotifyWebDialog {
         public boolean onCreateWindow(
                 WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg
         ) {
-            final WebView child = new WebView(view.getContext());
+            Context childContext = isUsable(ownerActivity) ? ownerActivity : view.getContext();
+            final WebView child = new WebView(childContext);
             synchronized (CHILD_WEBVIEWS) {
                 CHILD_WEBVIEWS.add(child);
             }
             WebSettings childSettings = child.getSettings();
             childSettings.setJavaScriptEnabled(true);
             childSettings.setDomStorageEnabled(true);
+            childSettings.setDatabaseEnabled(true);
+            childSettings.setSaveFormData(true);
             childSettings.setUserAgentString(desktopUserAgent());
             childSettings.setSupportMultipleWindows(true);
             childSettings.setJavaScriptCanOpenWindowsAutomatically(true);
+            childSettings.setMediaPlaybackRequiresUserGesture(false);
             configureAutofill(child);
             CookieManager cookies = CookieManager.getInstance();
             cookies.setAcceptCookie(true);
@@ -1924,17 +2072,29 @@ public final class SpotifyWebDialog {
                 @Override
                 public void onPageStarted(WebView v, String url, Bitmap favicon) {
                     super.onPageStarted(v, url, favicon);
+                    applyUserAgent(v, url);
+                    if (isLoginUrl(url)) {
+                        toggleLayout(true);
+                    }
                     captureCookies(context);
                 }
 
                 @Override
                 public void onPageFinished(WebView v, String url) {
                     super.onPageFinished(v, url);
+                    if (isLoginUrl(url)) {
+                        toggleLayout(true);
+                    } else if (url != null && url.startsWith(OPEN_SPOTIFY)) {
+                        toggleLayout(false);
+                    }
                     captureCookies(context);
                 }
 
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+                    if (request != null && request.getUrl() != null) {
+                        applyUserAgent(v, request.getUrl().toString());
+                    }
                     captureCookies(context);
                     return false;
                 }

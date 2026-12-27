@@ -8,6 +8,19 @@ object Constants {
     const val MODULE_PACKAGE = "dhp.tpl.groupstickerfix"
     const val LOADER_CLASS = "Ldhp/tpl/groupstickerfix/morphe/GroupStickerFixLoader;"
 
+    val COMPATIBILITY_FACEBOOK = Compatibility(
+        name = "Facebook",
+        packageName = "com.facebook.katana",
+        apkFileType = ApkFileType.APK,
+        appIconColor = 0x1877F2,
+        targets = listOf(
+            AppTarget(
+                version = null,
+                description = "Any version (GroupStickerFix resolves hooks dynamically via DexKit at runtime)"
+            )
+        )
+    )
+
     val COMPATIBILITY_MESSENGER = Compatibility(
         name = "Messenger",
         packageName = "com.facebook.orca",

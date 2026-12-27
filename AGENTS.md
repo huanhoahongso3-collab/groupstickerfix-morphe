@@ -7,7 +7,7 @@ Read this file before changing code, workflows, or release metadata.
 
 - `patches/src/main/kotlin/...` — Morphe patch definitions (`SpotifyPatch.kt`, resource patches, patch list generation).
 - `extensions/spotify/` — Java helper classes compiled into `extensions/spotify.mpe` for Spotify runtime/WebView hooks.
-- `extensions/extension/` — prebuilt Pine-based loader bundle for Messenger/Instagram/Zalo. **Do not modify this directory** unless the user explicitly asks for that work.
+- `extensions/extension/` — prebuilt Pine-based loader bundle for Facebook/Messenger/Instagram/Zalo. **Do not modify this directory** unless the user explicitly asks for that work.
 - `docs/SPOTIFY_HOOKS_AND_SYMPTOMS.md` — maintainer guide mapping Spotify hooks to symptoms and rediscovery workflows.
 - `.github/workflows/release.yml` — CI build, release publishing, branch metadata/changelog updates.
 - `.github/scripts/resolve_release_meta.py` — computes release channel, version, tag, and target branch.
@@ -23,8 +23,8 @@ Read this file before changing code, workflows, or release metadata.
 - Keep these upstream/Premium/gated features out: `UnlockPremium`, `LogOutPatch`, `SanitizeSharingLinks`, `FixThirdPartyLaunchersWidgets`, `PlaybackMonitor`.
 - **`Spotify Runtime` is mandatory and non-deselectable** in Morphe Manager (`availability { PatchAvailability.REQUIRED }`). Every other Spotify patch depends on it. Never make it optional or deselectable.
 - Selected Spotify patches run unconditionally. Do not reintroduce runtime settings dialogs/toggles for Spotify features. `spotify_prefs` stores only Web Player session data (cookies and device ID).
-- Preserve WebView playback resilience: foreground `mediaPlayback` service, wake/Wi-Fi locks, `ResilientWebView`, visibility/focus forcing, JS media/visibility watchdog, lifecycle/system/network/audio/memory/audio-route hooks, config-change and host-handoff WebView preservation, renderer probe/backoff recovery, last-URL resume, and main-frame error recovery.
-- Preserve WebView session behavior: versioned per-origin cookie snapshot persistence/restore (`web_cookies`, with legacy merged-string fallback) so app restarts stay logged in, Google password autofill/focus flags in the login and popup WebViews, and automatic WebView session clearing on native logout via the `Lp/ahj0;->c(Lp/i49;I)V` LogoutService entry hook (`SpotifyWebDialog.onNativeLogout`, removing `web_cookies` and `web_device_id` plus cookies/storage/form data).
+- Preserve WebView playback resilience: foreground `mediaPlayback` service, wake/Wi-Fi locks, `ResilientWebView`, visibility/focus forcing (including suppressed detach teardown), active-playback/progress-based JS unmute/volume forcing + Web Audio context resume, lifecycle/system/network/audio/memory/audio-route hooks, config-change/host-handoff/detached host-destroy WebView preservation (never destroy on transfer timeout or unexpected dialog dismiss), renderer probe/backoff recovery, last-URL resume, and main-frame error recovery.
+- Preserve WebView session behavior: versioned per-origin cookie snapshot persistence/restore (`web_cookies`, with legacy merged-string fallback) so app restarts stay logged in, Activity-context WebView + Google login host fullscreen/focus flags + `IMPORTANT_FOR_AUTOFILL_YES` in the login and popup WebViews, and automatic WebView session clearing on native logout via the `Lp/ahj0;->c(Lp/i49;I)V` LogoutService entry hook (`SpotifyWebDialog.onNativeLogout`, removing `web_cookies` and `web_device_id` plus cookies/storage/form data).
 - The shared runtime resource patch must keep the required permissions, `SpotifyPlaybackService` manifest entry (`foregroundServiceType="mediaPlayback"`), and `largeHeap`/`hardwareAccelerated` application flags.
 
 ## Build and validation constraints
