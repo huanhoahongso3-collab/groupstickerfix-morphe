@@ -1,0 +1,837 @@
+# Spotify Hooks and Symptoms (Rediscovery Guide)
+
+This document maps every Spotify hook used by the built-in direct patch to the
+**observable symptom** that appears when the hook stops matching a new Spotify
+version, and shows how to find the replacement smali again.
+
+Target for the current implementation: **Spotify `com.spotify.music` 9.2.14.22**.
+The patch is **direct Java bytecode patching** and must stay that way:
+
+- **Do not add Pine** to Spotify.
+- **Do not use `jadx`**. Decode the APK with **`apktool` only** and inspect the
+  generated `smali*` trees.
+- Do not modify `extensions/extension/` (that module belongs to
+  Messenger/Instagram/Zalo). Spotify helpers live in `extensions/spotify/`.
+- Premium-only upstream hooks stay omitted (`UnlockPremium`, `LogOutPatch`,
+  `SanitizeSharingLinks`, `FixThirdPartyLaunchersWidgets`, `PlaybackMonitor`).
+  The Premium toggle is intentionally hidden from the runtime settings sheet.
+
+Source files referenced throughout:
+
+| Area | File |
+| --- | --- |
+| Patch pipeline, 58 callsite wrappers, constructor/view/HTTP hooks | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyPatch.kt` |
+| Ravelin / signature / integrity structural patches | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyAntiDetectionPatch.kt` |
+| Version lock | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/Constants.kt` (`COMPATIBILITY_SPOTIFY`) |
+| Runtime bootstrap, lifecycle, long-press settings, volume keys | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyRuntime.java` |
+| Monet color hooks | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyMonet.java` |
+| RoundyUI hooks | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyRoundy.java` |
+| Guard wrappers | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyGuards.java` |
+| HTTP AdBlock, Web Playback spoof, logger | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyHttp.java` |
+| Preferences/defaults | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyPrefs.java` |
+| Settings sheet UI | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifySettingsDialog.java` |
+| WebView login / cookie / device capture | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyWebDialog.java` |
+| Cookie persistence bridge injected by extension | `extensions/spotify/src/main/java/app/morphe/extension/spotify/misc/fix/WebApp.java` |
+
+---
+
+## 1. First step: decode and confirm the log tag
+
+```bash
+apktool d -f -o /tmp/spotify-<version> /path/to/spotify-<version>.apk
+```
+
+All runtime diagnostic logs use the logcat tag **`RevancedXposed`**, except the
+cookie-persistence bridge `WebApp`, whose logs use **`SpotifyWebDialog`** (for
+example `Saved Spotify web cookies`). Quick live filter:
+
+```bash
+adb logcat -s RevancedXposed:* SpotifyWebDialog:* AndroidRuntime:E
+```
+
+### Log lines that prove each hook is alive
+
+| Log line (tag) | Meaning |
+| --- | --- |
+| `[THEME_HOOK] Monet ThemeHook initialized successfully` (`RevancedXposed`) | `SpotifyRuntime.init()` ran and `SpotifyMonet.init()` completed. |
+| `[THEME_HOOK] getMonetColor(name): ...` | One Monet system color resource was not found; fallback color is in use. |
+| `[THEME_HOOK] Replaced color 0x... -> 0x...` | A Monet wrapper actually recolored a value (logged only for the first 30 changes). |
+| `[REVANCED_SETTINGS] Activity ready: <Activity> (pkg=...)` | Lifecycle callbacks are registered and an Activity resumed. |
+| `[REVANCED_SETTINGS] Hooked profile view: ...` | The view scanner found a candidate profile/avatar view. |
+| `[REVANCED_SETTINGS] Target ... avatar rect: ...` | A touch-down landed on a recognized profile avatar target. |
+| `[REVANCED_SETTINGS] Long press triggered on profile! Opening SettingsSheet...` | The 450 ms long-press state machine fired. |
+| `[REVANCED_SETTINGS] Opening SettingsSheet dialog` | The programmatic settings dialog was built and shown. |
+| `[W]xph:<class>` | `Class.forName` guard blocked an Xposed/LSPosed/LSPatch class name. |
+| `[W]dns_blk:<host>` | DNS guard returned `127.0.0.1` for a blocked telemetry host. |
+| `[W]lp_block_rm:<key>` | SharedPreferences `remove()` guard blocked deletion of a Spotify preference key. |
+| `AdBlocker: Blocked -> <url>` | HTTP hook matched an ad URL and suppressed the request. |
+| `WebPlaybackHook: Spoofed URL ID -> ...` | HTTP hook rewrote a `/devices/...` URL to the captured `hobs_...` ID. |
+| `WebPlaybackHook: Spoof active for: <url>` | HTTP hook injected Web Player headers. |
+| `WebPlaybackHook: Failed to decode headers` | Header field no longer uses the expected null-delimited `byte[]` format. |
+| `SpotifyHttp.processRequest failed` | A reflection field lookup or request mutation failed; stack trace follows. |
+| `MediaSession: Bloccato passaggio a controllo remoto, manteniamo STREAM_MUSIC locale` | MediaSession guard blocked `setPlaybackToRemote()` while Web Playback is enabled. |
+| `dhpOS: No saved cookies, loading login...` | WebView helper started without saved cookies. |
+| `dhpOS: Restored cookies, loading open.spotify.com...` | WebView helper restored saved cookies. |
+| `SpotifyWebDialog: Found sp_dc cookie, passing to WebApp via reflection` | Cookie capture found `sp_dc`. |
+| `dhpOS: Captured Device ID: hobs_...` | WebView intercepted `/connect-state/v1/devices/hobs_...` and extracted the Web device ID. |
+| `dhpOS: Captured Token from Java header` | A Bearer token was present on that request. |
+| `SpotifyWebConnect: Successfully saved Web Device ID: ...` | Device ID saved to `spotify_prefs`. |
+| `Web Player Ready` | The WebView flow reached its ready post. |
+| `Saved Spotify web cookies` (`SpotifyWebDialog`) | `WebApp.onCookiesCaptured` persisted `web_cookies` into `spotify_prefs`. |
+| `AdBlock: Sniping Audio Ad -> <url>` | WebView response interception replaced a web audio ad with the silent MP3. |
+| `SpotifyWebDialog: Widevine license rate limited (429 Too Many Requests)` | WebView playback limit diagnostic. |
+| `SpotifyWebDialog: Connect command refused (402 COMMAND_FAILED)` | WebView connect/playback command failure diagnostic. |
+
+If **none** of the expected `RevancedXposed` logs appear at all, suspect the
+bootstrap before any feature hook.
+
+---
+
+## 2. Symptom → likely failing hook (fast triage)
+
+| Observable symptom | First place to inspect |
+| --- | --- |
+| Patched app has no Spotify tweaks at all; no settings on profile long-press; no `[REVANCED_SETTINGS]`/`[THEME_HOOK]` logs | **Bootstrap** (`SpotifyRuntime.init`), section 3. |
+| Settings do open, but a specific feature has no effect | Feature section below: HTTP (4), Monet (5), RoundyUI (6), Guards/Ravelin (7). |
+| Ads still play or network requests appear in logcat untagged | **HTTP hook** `NativeHttpConnection.send`; if log appears but ad URL is not blocked, update URL rules. |
+| Network logger stays empty despite switch on | HTTP hook not injected, wrong `HttpRequest` field names, or preference off. |
+| Web Playback toggle does nothing / headers or device ID not spoofed | HTTP hook + missing captured `web_device_id` + field/header format changes. |
+| Login WebView never opens automatically | MainActivity class check, `enable_web_playback` preference, lifecycle bootstrap. |
+| Web login does not capture device ID / cookies | `sp_dc` cookie domain/name, `/hobs_` URL interception, MainActivity auto-show. |
+| Monet toggle on but colors stay Spotify green / no recolor logs | Wrapper callsites not matching, constructor pairs not rewritten, or attach hook not firing. |
+| Some icons/tints stay untinted while backgrounds recolor | `PorterDuffColorFilter` constructor pair, or missing wrapper for an API not in the current 58-entry map (e.g. `Drawable.setTint`). |
+| RoundyUI toggle on but cards/images/sheets stay square | Roundy wrapper callsites, card constructor hook, `EncoreCard` class move, `onAttachedToWindow` hook, `BottomSheetBehavior` signature. |
+| Only some cards stay square or some images are square | Runtime heuristics in `SpotifyRoundy.onViewAttached` (resource entry names/class names) are stale, not necessarily smali. |
+| Screenshots/screen recordings are black | Screenshot guard wrappers (`Window.setFlags/addFlags`, `SurfaceView.setSecure`) missing, or `enable_screenshot` is false. |
+| Spotify detects root, Xposed/LSPosed, emulator, debugger, ADB, developer options, install source, or signature | Ravelin/integrity structural patches (section 7) or `Class.forName` guard. |
+| Spotify clears its own preferences unexpectedly | `SharedPreferences.Editor.remove` guard stopped working (or app removed the callsite rewrite). |
+| Account/login/playback rejected after repackaging | Signature check / signature telemetry / DeviceProperties patches. |
+| Web Playback breaks system remote volume control | Expected when `enable_web_playback=true`: MediaSession guard blocks `setPlaybackToRemote`; keep local `STREAM_MUSIC`. |
+| Settings sheet shows Premium row | `SpotifySettingsDialog.java` control flow, not smali. |
+| Patched app crashes immediately at launch | Bad injected register/descriptor/constructor pair; inspect `AndroidRuntime:E` stack trace and re-check bootstrap/hooks against smali. |
+
+---
+
+## 3. Bootstrap hook
+
+### What is injected
+
+`SpotifyPatch.injectSpotifyBootstrap()` injects:
+
+```smali
+invoke-static {<context-or-application-register>}, Ldhp/tpl/groupstickerfix/spotify/SpotifyRuntime;->init(Landroid/content/Context;)V
+```
+
+immediately after the `invoke-super ...->attachBaseContext(Landroid/content/Context;)V`
+call, walking the class hierarchy starting at
+`Lcom/spotify/music/SpotifyApplication;`.
+
+Fallback: if no `attachBaseContext(Context)V` is found in the hierarchy, it finds
+`onCreate()V` and injects after its `invoke-super ...->onCreate()V` (or at index
+0 if no super call), passing the `Application` (`this`) register.
+
+### Current 9.2.14.22 trace
+
+- Manifest application class: `com.spotify.music.SpotifyApplication`
+- Descriptor: `Lcom/spotify/music/SpotifyApplication;`
+- Hierarchy: `SpotifyApplication -> p.q4i1 -> p.pbr -> android.app.Application`
+- Patch lookup constants: `SPOTIFY_APPLICATION_CLASS`, `findMethodInHierarchy`,
+  `findAfterSuperCall`, and `parameterRegisters` in `SpotifyPatch.kt`.
+
+### Symptoms when stale
+
+- No `SpotifyRuntime.init` side effects:
+  - No `[THEME_HOOK] Monet ThemeHook initialized successfully`.
+  - No `[REVANCED_SETTINGS] Activity ready: ...`.
+  - Long-press settings never appears.
+  - Monet is disabled at runtime because `SpotifyRuntime.getContext()` is null.
+  - Screenshot/Web Playback/WebView hooks cannot read preferences cleanly.
+- If the bootstrap lookup itself fails, patch compilation/application throws
+  `Could not find Spotify Application attachBaseContext(Context) or onCreate()`
+  (or the `onCreate` instance-register error) instead of producing a broken patch.
+
+### Rediscover it
+
+```bash
+# 1. Find the application class in the manifest (apktool output).
+grep -n -A12 '<application' /tmp/spotify-<version>/AndroidManifest.xml
+
+# 2. Find its class definition and follow .super until android/app/Application.
+grep -R -n --include='*.smali' '^\.class.*Lcom/spotify/music/SpotifyApplication;' /tmp/spotify-<version>/smali*
+grep -n '^\.super' /tmp/spotify-<version>/smali*/com/spotify/music/SpotifyApplication.smali
+# Repeat grep '^\.super' on each obfuscated superclass.
+
+# 3. Locate attachBaseContext or onCreate in any class of that chain.
+grep -R -n --include='*.smali' -A25 '^\.method.*attachBaseContext(Landroid/content/Context;)V' \
+  /tmp/spotify-<version>/smali*
+grep -R -n --include='*.smali' -A25 '^\.method.*onCreate()V' \
+  /tmp/spotify-<version>/smali*/com/spotify/music/ /tmp/spotify-<version>/smali*/p/ 2>/dev/null
+```
+
+Confirm the `invoke-super ...->attachBaseContext(Landroid/content/Context;)V`
+or `invoke-super ...->onCreate()V` line and insert immediately **after** it.
+Compute the `Context`/`Application` register from the method descriptor and
+`.locals`/register count; do not hardcode `p1` if the method has wide parameters
+or no locals. If the stable application class changes, update
+`SPOTIFY_APPLICATION_CLASS` in `SpotifyPatch.kt`.
+
+---
+
+## 4. HTTP hook: AdBlock, Web Playback spoof, network logger
+
+### What is injected
+
+File: `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyPatch.kt`
+(`injectNativeHttpHook`) and
+`extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyHttp.java`.
+
+Current 9.2.14.22 trace:
+
+- Class: `Lcom/spotify/core/http/NativeHttpConnection;`
+- Method: `send(Lcom/spotify/core/http/HttpRequest;Lcom/spotify/core/http/HttpOptions;)V`
+- `HttpRequest` fields observed in this target: `url` (`String`), `method`
+  (`String`), `headers` (`byte[]`, current null-terminated key/value pairs),
+  `body` (`byte[]`), and `sourceIdentifier`. `SpotifyHttp` reads `url`, `method`,
+  `headers`, `body` (via reflection, walking superclasses).
+
+At method entry the patch inserts:
+
+```smali
+invoke-static {<request-reg>, <options-reg>}, Ldhp/tpl/groupstickerfix/spotify/SpotifyHttp;->processRequest(Ljava/lang/Object;Ljava/lang/Object;)Z
+move-result v0
+if-eqz v0, :morphe_http_continue
+return-void
+:morphe_http_continue
+```
+
+`processRequest` returns `true` only when the request was blocked (AdBlock);
+Web Playback spoofing and network logging mutate/log the request and return
+`false` so the original `send` body still executes.
+
+**Register safety:** the current `send` has `.locals 1`, so `v0` is the safe
+scratch local. If a future version has `.locals 0`, either increase `.locals`
+by one (preserving all parameter registers) or use a verified spare register;
+never clobber `p` registers. Keep the label unique and do not remove the
+original body.
+
+### Symptoms and exact checks
+
+| Symptom | Diagnosis / fix |
+| --- | --- |
+| Ad requests are not blocked and there is no `AdBlocker: Blocked ->` log | Hook not injected: `NativeHttpConnection` class/method/parameter descriptors changed, or `.locals`/register injection invalid. Re-find the class/method and update `injectNativeHttpHook`. |
+| `AdBlocker: Blocked -> <url>` logs appear but ads still play | The ad request is not matching `SpotifyHttp.AD_SUBSTRINGS` / `AD_PREFIXES` (or the ad is served through WebView, handled by `SpotifyWebDialog` lists), or the URL uses a different field. Capture a full URL with the network logger and add a rule. |
+| Network logger logs nothing despite `enable_network_logger=true` | Hook missing, or `HttpRequest.method`/`headers`/`body` fields renamed; `SpotifyHttp` catches exceptions and logs `SpotifyHttp.processRequest failed`. Check `spotify_prefs` has `enable_network_logger=true` (default `false`). |
+| `WebPlaybackHook: Spoof active` never appears even with toggle enabled | First confirm `web_device_id` exists in `spotify_prefs` (capture Web Player first). `applyWebPlayback` only runs for URLs containing `spclient.spotify.com`, `spclient.wg.spotify.com`, or `track-playback` and not `/offline/`. |
+| `WebPlaybackHook: Failed to decode headers` | `HttpRequest.headers` changed from the null-delimited UTF-8 `key\0value\0` byte layout. Inspect the field in smali and update `decodeHeaders`/`encodeHeaders` in `SpotifyHttp.java`. |
+| `WebPlaybackHook: Spoofed URL ID -> ...` absent, but `Spoof active` present | URL no longer has `/devices/<id>` path or the regex `DEVICE_PATH`/endpoint path changed; update `applyWebPlayback`. |
+| `SpotifyHttp.processRequest failed` with `NoSuchFieldException` | `url`, `headers`, `method`, or `body` was renamed or moved in a way reflection cannot see (field lookup walks superclasses only). Inspect `HttpRequest.smali` and update `SpotifyHttp.findField` names or the request class if the hook now receives another type. |
+
+### Rediscover it
+
+```bash
+# Locate the connection class and its send method.
+find /tmp/spotify-<version>/smali* -name 'NativeHttpConnection.smali'
+grep -n -A55 '^\.method public send(Lcom/spotify/core/http/HttpRequest;Lcom/spotify/core/http/HttpOptions;)V' \
+  /tmp/spotify-<version>/smali*/com/spotify/core/http/NativeHttpConnection.smali
+
+# Verify fields of HttpRequest (including inherited fields).
+find /tmp/spotify-<version>/smali* -path '*spotify/core/http/HttpRequest.smali'
+grep -n '^\.field' /tmp/spotify-<version>/smali*/com/spotify/core/http/HttpRequest.smali
+
+# If the method signature changed, find methods that use HttpRequest/HttpOptions.
+grep -R -n --include='*.smali' 'Lcom/spotify/core/http/HttpRequest;' /tmp/spotify-<version>/smali* | head -40
+```
+
+Also check the `.locals` line and the parameter register numbers in `send`.
+If `HttpRequest`/`HttpOptions` moved to different packages, update the lookup
+in `injectNativeHttpHook()` and the helper's reflection field names if needed.
+The injection helper passes both parameters as `Object`, so parameter class
+renames do not change `SpotifyHttp`'s Java descriptor, only the smali method
+picker's exact parameter types.
+
+---
+
+## 5. Monet color hooks
+
+### Shared behavior and symptoms
+
+File: `SpotifyMonet.java`; wrapper map entries **1–27** in `SpotifyPatch.kt`.
+Monet is controlled by `spotify_prefs` key **`enable_monet`** (default `true`).
+`SpotifyRuntime.init()` initializes:
+
+- `neutral900` ← `system_neutral1_900` (fallback `0xFF000000`)
+- `neutral800` ← `system_neutral1_800` (fallback `0xFF121212`)
+- `accent200` ← `system_accent1_200` (fallback `0xFF1DB954`)
+- `accent400` ← `system_accent1_400` (fallback `0xFF1ABC54`)
+
+`SpotifyMonet.transformColor()` short-circuits when the preference is off or the
+input is `0`. It returns the original for non-green colors (`green <= 100`), uses
+`accent200` as the initial result, and applies the upstream vivid-green/neutral
+rules; a color equal to its transform is not logged. Therefore:
+
+- `Monet ThemeHook initialized successfully` but no `Replaced color` lines is
+  **not proof the hook failed**: the preference may be off, colors may already
+  be green/neutral/non-green, or the first-30 replacement log cap was reached.
+- If only certain controls stay unthemed, look for a framework API used there
+  that is not in the 27-entry monet list (for example `Drawable.setTint`,
+  `ImageView.setImageTintList`, `CompoundButton.setButtonTintList`, or
+  `ColorStateList.valueOf`); add a wrapper + Java helper if coverage is desired.
+
+### Complete Monet wrapper table (entries 1–27)
+
+| # | Original callsite key | Injected helper | Symptom if callsite is missed |
+| --- | --- | --- | --- |
+| 1 | `Landroid/graphics/drawable/ColorDrawable;->setColor(I)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->colorDrawableSetColor(Landroid/graphics/drawable/ColorDrawable;I)V` | Solid `ColorDrawable` backgrounds keep source color. |
+| 2 | `Landroid/graphics/drawable/ColorDrawable;->getColor()I` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->colorDrawableGetColor(Landroid/graphics/drawable/ColorDrawable;)I` | Code reading a solid color back sees untransformed color; downstream UI uses original. |
+| 3 | `Landroid/graphics/drawable/ColorDrawable;->draw(Landroid/graphics/Canvas;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->colorDrawableDraw(Landroid/graphics/drawable/ColorDrawable;Landroid/graphics/Canvas;)V` | Solid drawables drawn without recoloring even if constructed before Monet boot. |
+| 4 | `Landroid/content/res/ColorStateList;->getColorForState([II)I` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->colorStateListGetColorForState(Landroid/content/res/ColorStateList;[II)I` | Pressed/focused/selected state colors (accent400 alpha 77 / accent200) and other state colors stay unthemed. |
+| 5 | `Landroid/graphics/Color;->parseColor(Ljava/lang/String;)I` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->parseColor(Ljava/lang/String;)I` | Hardcoded `Color.parseColor` colors (including Spotify green) stay original. |
+| 6 | `Landroid/graphics/Paint;->setColor(I)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->paintSetColor(Landroid/graphics/Paint;I)V` | Custom-drawn text/shapes/backgrounds drawn through `Paint` stay original. |
+| 7 | `Landroid/graphics/Paint;->setColor(J)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->paintSetColorLong(Landroid/graphics/Paint;J)V` | Same as #6 for long color overload. |
+| 8 | `Landroid/view/View;->setBackgroundColor(I)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->viewSetBackgroundColor(Landroid/view/View;I)V` | View background colors set directly stay original. |
+| 9 | `Landroid/view/View;->setBackgroundDrawable(Landroid/graphics/drawable/Drawable;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->viewSetBackgroundDrawable(Landroid/view/View;Landroid/graphics/drawable/Drawable;)V` | `ColorDrawable` backgrounds assigned through this API stay original. |
+| 10 | `Landroid/graphics/drawable/GradientDrawable;->setColors([I)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->gradientSetColors(Landroid/graphics/drawable/GradientDrawable;[I)V` | Gradient fills keep original colors. |
+| 11 | `Landroid/graphics/drawable/GradientDrawable;->setColor(I)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->gradientSetColor(Landroid/graphics/drawable/GradientDrawable;I)V` | Solid `GradientDrawable` fills stay original. |
+| 12 | `Landroid/graphics/drawable/GradientDrawable;->setStroke(II)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->gradientSetStroke(Landroid/graphics/drawable/GradientDrawable;II)V` | Outlined shapes keep original stroke color. |
+| 13 | `Landroid/graphics/drawable/GradientDrawable;->draw(Landroid/graphics/Canvas;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->gradientDraw(Landroid/graphics/drawable/GradientDrawable;Landroid/graphics/Canvas;)V` | Gradient/state-list drawables rendered without color transform. |
+| 14 | `Landroid/graphics/Canvas;->drawColor(I)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->canvasDrawColor(Landroid/graphics/Canvas;I)V` | Full-canvas fills keep original color. |
+| 15 | `Landroid/graphics/Canvas;->drawColor(ILandroid/graphics/PorterDuff$Mode;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->canvasDrawColorMode(Landroid/graphics/Canvas;ILandroid/graphics/PorterDuff$Mode;)V` | Same as #14 with PorterDuff mode. |
+| 16 | `Landroid/graphics/Canvas;->drawColor(J)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->canvasDrawColorLong(Landroid/graphics/Canvas;J)V` | Same as #14 for long color overload. |
+| 17 | `Landroid/graphics/Canvas;->drawColor(JLandroid/graphics/BlendMode;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->canvasDrawColorLongMode(Landroid/graphics/Canvas;JLandroid/graphics/BlendMode;)V` | Same as #14 with BlendMode. |
+| 18 | `Landroid/graphics/Canvas;->drawRGB(III)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->canvasDrawRGB(Landroid/graphics/Canvas;III)V` | Raw RGB canvas fills stay original. |
+| 19 | `Landroid/graphics/Canvas;->drawARGB(IIII)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->canvasDrawARGB(Landroid/graphics/Canvas;IIII)V` | Raw ARGB canvas fills stay original. |
+| 20 | `Landroid/view/Window;->setBackgroundDrawable(Landroid/graphics/drawable/Drawable;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->windowSetBackgroundDrawable(Landroid/view/Window;Landroid/graphics/drawable/Drawable;)V` | Window backgrounds stay original. |
+| 21 | `Landroid/view/Window;->setStatusBarColor(I)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->windowSetStatusBarColor(Landroid/view/Window;I)V` | Status bar keeps original color. |
+| 22 | `Landroid/view/Window;->setNavigationBarColor(I)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->windowSetNavigationBarColor(Landroid/view/Window;I)V` | Navigation bar keeps original color. |
+| 23 | `Landroid/widget/TextView;->setTextColor(I)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->textViewSetTextColor(Landroid/widget/TextView;I)V` | Text colors set through this overload stay original. |
+| 24 | `Landroid/widget/TextView;->setHighlightColor(I)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->textViewSetHighlightColor(Landroid/widget/TextView;I)V` | Text selection highlight stays original. |
+| 25 | `Landroid/content/res/Resources;->getColor(I)I` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->resourcesGetColor(Landroid/content/res/Resources;I)I` | Colors loaded from resources keep original values. |
+| 26 | `Landroid/content/res/Resources;->getColor(ILandroid/content/res/Resources$Theme;)I` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->resourcesGetColorTheme(Landroid/content/res/Resources;ILandroid/content/res/Resources$Theme;)I` | Same as #25 with theme overload. |
+| 27 | `Landroid/content/res/TypedArray;->getColor(II)I` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->typedArrayGetColor(Landroid/content/res/TypedArray;II)I` | Theme/styled attributes (TypedArray colors) stay original. |
+
+### Additional Monet hooks (not in the 58 wrapper list)
+
+| Hook | Location | Symptom if missing |
+| --- | --- | --- |
+| `ColorDrawable.<init>()V` / `(I)V` → `SpotifyColorDrawable` | `CONSTRUCTOR_SUBCLASSES` / `rewriteConstructors` | Solid drawables constructed by app code bypass Monet even if `setColor` wrapper exists (constructor color enters object before wrapper). |
+| `PorterDuffColorFilter.<init>(ILandroid/graphics/PorterDuff$Mode;)V` → `SpotifyPorterDuffColorFilter` | same | Icon/vector tint filters constructed with Spotify green stay original; many icons remain untinted. |
+| `SpotifyMonet.onViewAttached(View)` injected at entry of `onAttachedToWindow()V` in app View subclasses | `injectViewAttachHooks` | `ColorDrawable` backgrounds attached earlier are not recolored; plain views with resource entry names containing `shadow`/`fade`/`gradient` are not hidden; RecyclerView fading edges stay enabled. |
+
+#### Constructor-pair rediscovery
+
+```bash
+# Find all ColorDrawable / PorterDuffColorFilter constructions and constructor calls.
+grep -R -n --include='*.smali' -B3 -A3 'invoke-direct.*ColorDrawable;-><init>' /tmp/spotify-<version>/smali*
+grep -R -n --include='*.smali' -B3 -A3 'invoke-direct.*PorterDuffColorFilter;-><init>' /tmp/spotify-<version>/smali*
+```
+
+Rules implemented in `rewriteConstructors()`:
+
+1. Only `invoke-direct`/`invoke-direct/range` calls with name `<init>` are
+   candidates.
+2. Only supported descriptors are rewritten: `ColorDrawable` `()V` and `(I)V`;
+   `PorterDuffColorFilter` `(I, Landroid/graphics/PorterDuff$Mode;)V`.
+3. Walk backwards to the nearest `new-instance` using the **same receiver
+   register**; its type **must equal** the constructor defining class. If not
+   (the current known Lottie mismatch: `new-instance v1, Lp/yuf1` near a
+   `PorterDuffColorFilter.<init>` call), the callsite is deliberately skipped.
+   Do not blindly rewrite mismatched pairs or you corrupt unrelated objects.
+4. If Spotify adds a new constructor overload, add the matching Java
+   constructor to `SpotifyColorDrawable`/`SpotifyPorterDuffColorFilter` and add
+   the descriptor to `SUPPORTED_CONSTRUCTOR_DESCRIPTORS`.
+
+#### Attach-hook rediscovery
+
+```bash
+# Find all app classes overriding onAttachedToWindow()V.
+grep -R -n --include='*.smali' -A12 '^\.method public onAttachedToWindow()V' /tmp/spotify-<version>/smali*
+```
+
+`injectViewAttachHooks` only injects into classes that pass `isViewClass()`
+(walks `.super` to `Landroid/view/View;`, excluding Dialog/Activity/Service/Context)
+and that have an actual `onAttachedToWindow()V` with implementation. It prepends:
+
+```smali
+invoke-static {<this-reg>}, Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;->onViewAttached(Landroid/view/View;)V
+invoke-static {<this-reg>}, Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->onViewAttached(Landroid/view/View;)V
+```
+
+If an app class extends a View class but its superclass chain is missing from
+the decoded dex or `isViewClass` returns false, those hooks are skipped.
+
+### General wrapper rediscovery
+
+```bash
+# Find app callsites of any framework methods (search all smali* trees).
+grep -R -n --include='*.smali' -E 'invoke-(virtual|interface|static|direct)(/range)? .*Landroid/graphics/|Landroid/view/|Landroid/widget/|Landroid/content/res/|java/lang/Class;|java/net/InetAddress;' \
+  /tmp/spotify-<version>/smali* > /tmp/spotify-callsites.txt
+
+# Example: locate all ColorDrawable.setColor callsites.
+grep -n 'ColorDrawable;->setColor(I)V' /tmp/spotify-callsites.txt
+```
+
+For a new or changed key, add to `SPOTIFY_WRAPPERS`:
+
+- Key: exact `Ldefining/Class;->name(descriptor)return` string as it appears in
+  the target smali. Framework static methods have no receiver parameter in the
+  helper; virtual/interface methods get the receiver prepended to the helper
+  descriptor.
+- Value: `static helper reference` and `allowDirect = true` only when a direct
+  invoke of an app method must be wrapped (currently only consumer
+  `ArtworkView.getContentRadius`). Super calls are never rewritten.
+- Verify the helper's Java method descriptor with `javap -s`; a mismatch fails
+  only on device at runtime.
+- The injector rewrites callsites to `invoke-static` or `invoke-static/range`,
+  preserves the original register list, skips extension package callsites to
+  prevent recursion, and raises
+  `Non-contiguous registers for static invoke` if a new callsite cannot be
+  expressed as a range and has non-contiguous registers or more than five
+  registers.
+
+---
+
+## 6. RoundyUI hooks
+
+### Shared behavior and symptoms
+
+File: `SpotifyRoundy.java`; wrapper map entries **28–49**; preference key
+**`enable_round_ui`** (default `true`). All helpers no-op/delegate to the
+original when the preference is off.
+
+Important: RoundyUI is a **heuristic runtime hook**, not a guarantee that every
+surface is rounded. `SpotifyRoundy.onViewAttached` intentionally:
+
+- Skips settings UI tagged `revanced_settings` (so the patch's own settings
+  sheet is not rounded).
+- Skips views whose class/entry name contains `faceview`, `profile`, `face`,
+  `avatar`, or similar.
+- Handles now-playing/mini-player text vs bar differently, disabling clipping
+  on text-like views.
+- Skips small rows/items/settings and many non-card surfaces.
+- Skips drawable radius remap when the drawable is switch-like (checks stack
+  for `switch`/`toggle`/`compoundbutton`/`checkbox`/`radiobutton`) or too large
+  (bounds/intrinsic > 80dp × 55dp unless a switch-like callback is found).
+- Uses resource entry names and class names (`card`, `tile`, `artwork`, `sheet`,
+  `search`, `seek`, etc.) to decide rounding. If Spotify renames IDs/classes so
+  these clues disappear, fix the heuristics in `SpotifyRoundy.java`, not the
+  smali wrappers.
+
+### Complete RoundyUI wrapper table (entries 28–49)
+
+| # | Original callsite key | Injected helper | Symptom if callsite is missed |
+| --- | --- | --- | --- |
+| 28 | `Landroid/graphics/drawable/GradientDrawable;->setCornerRadius(F)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->gradientSetCornerRadius(Landroid/graphics/drawable/GradientDrawable;F)V` | Small-radius drawable shapes (chips/fields/buttons) stay less rounded; eligible radius `1..10dp` should become `24dp`. |
+| 29 | `Landroid/graphics/drawable/GradientDrawable;->setCornerRadii([F)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->gradientSetCornerRadii(Landroid/graphics/drawable/GradientDrawable;[F)V` | Per-corner radii keep original values instead of eligible values becoming `24dp`. |
+| 30 | `Landroid/widget/ImageView;->setImageDrawable(Landroid/graphics/drawable/Drawable;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->imageViewSetImageDrawable(Landroid/widget/ImageView;Landroid/graphics/drawable/Drawable;)V` | Images/artwork loaded via ImageView are not re-evaluated for clipping/outline after drawable set. |
+| 31 | `Landroidx/appcompat/widget/AppCompatImageView;->setImageDrawable(Landroid/graphics/drawable/Drawable;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->imageViewSetImageDrawable(Landroid/widget/ImageView;Landroid/graphics/drawable/Drawable;)V` | Same as #30 for AppCompatImageView callsites. |
+| 32 | `Lcom/spotify/encoreconsumermobile/elements/artwork/ArtworkView;->setImageDrawable(Landroid/graphics/drawable/Drawable;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->imageViewSetImageDrawable(Landroid/widget/ImageView;Landroid/graphics/drawable/Drawable;)V` | Consumer artwork tiles are not re-rounded after image load. |
+| 33 | `Lcom/spotify/creativeworkplatform/encore/elements/ArtworkView;->setImageDrawable(Landroid/graphics/drawable/Drawable;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->imageViewSetImageDrawable(Landroid/widget/ImageView;Landroid/graphics/drawable/Drawable;)V` | Creative/platform artwork tiles are not re-rounded after image load. |
+| 34 | `Landroidx/cardview/widget/CardView;->setRadius(F)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->cardSetRadius(Ljava/lang/Object;F)V` | CardView radii stay original instead of `24dp` when RoundyUI is enabled. |
+| 35 | `Lcom/google/android/material/card/MaterialCardView;->setRadius(F)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->cardSetRadius(Ljava/lang/Object;F)V` | Material card radii stay original. |
+| 36 | `Lcom/spotify/encoreconsumermobile/elements/artwork/ArtworkView;->getRadius()F` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->artworkGetRadius(Ljava/lang/Object;)F` | Artwork radius queries return original radius; rounded artwork sizing wrong. |
+| 37 | `Lcom/spotify/creativeworkplatform/encore/elements/ArtworkView;->getRadius()F` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->artworkGetRadius(Ljava/lang/Object;)F` | Same as #36 for creative artwork. |
+| 38 | `Lcom/spotify/encoreconsumermobile/elements/artwork/ArtworkView;->getContentRadius()F` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->artworkGetContentRadius(Ljava/lang/Object;)F` | Consumer artwork content radius stays original; `allowDirect=true` allows private/direct callsites. |
+| 39 | `Landroid/graphics/Outline;->setRoundRect(IIIIF)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->outlineSetRoundRect(Landroid/graphics/Outline;IIIIF)V` | Outline clipping corners stay too small; cards/clipped views may look square even with clipToOutline. |
+| 40 | `Landroid/graphics/Outline;->setRoundRect(Landroid/graphics/Rect;F)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->outlineSetRoundRectRect(Landroid/graphics/Outline;Landroid/graphics/Rect;F)V` | Same as #39 for Rect overload. |
+| 41 | `Landroid/graphics/Outline;->setRect(IIII)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->outlineSetRect(Landroid/graphics/Outline;IIII)V` | Rectangular outlines of card-sized views remain sharp instead of becoming rounded. |
+| 42 | `Landroid/graphics/Outline;->setRect(Landroid/graphics/Rect;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->outlineSetRectRect(Landroid/graphics/Outline;Landroid/graphics/Rect;)V` | Same as #41 for Rect overload. |
+| 43 | `Landroid/graphics/Canvas;->drawRect(FFFFLandroid/graphics/Paint;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->canvasDrawRect(Landroid/graphics/Canvas;FFFFLandroid/graphics/Paint;)V` | Custom-drawn card-sized rectangles keep square corners. |
+| 44 | `Landroid/graphics/Canvas;->drawRect(Landroid/graphics/RectF;Landroid/graphics/Paint;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->canvasDrawRect(Landroid/graphics/Canvas;Landroid/graphics/RectF;Landroid/graphics/Paint;)V` | Same as #43 for RectF overload. |
+| 45 | `Landroid/graphics/Canvas;->drawRoundRect(FFFFFFLandroid/graphics/Paint;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->canvasDrawRoundRect(Landroid/graphics/Canvas;FFFFFFLandroid/graphics/Paint;)V` | Existing rounded rectangles keep small radius instead of 16/24dp remap. |
+| 46 | `Landroid/graphics/Canvas;->drawRoundRect(Landroid/graphics/RectF;FFLandroid/graphics/Paint;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->canvasDrawRoundRect(Landroid/graphics/Canvas;Landroid/graphics/RectF;FFLandroid/graphics/Paint;)V` | Same as #45 for RectF overload. |
+| 47 | `Landroid/graphics/Path;->addRoundRect(FFFFFFLandroid/graphics/Path$Direction;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->pathAddRoundRect(Landroid/graphics/Path;FFFFFFLandroid/graphics/Path$Direction;)V` | Custom Path clip/background shapes keep small corner radii. |
+| 48 | `Landroid/graphics/Path;->addRoundRect(Landroid/graphics/RectF;[FLandroid/graphics/Path$Direction;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->pathAddRoundRect(Landroid/graphics/Path;Landroid/graphics/RectF;[FLandroid/graphics/Path$Direction;)V` | Same as #47 for per-corner radii array overload. |
+| 49 | `Landroid/graphics/Path;->addRoundRect(Landroid/graphics/RectF;FFLandroid/graphics/Path$Direction;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->pathAddRoundRect(Landroid/graphics/Path;Landroid/graphics/RectF;FFLandroid/graphics/Path$Direction;)V` | Same as #47 for fixed rx/ry overload. |
+
+### Additional RoundyUI hooks (not in the 58 wrapper list)
+
+| Hook | Location | Symptom if missing |
+| --- | --- | --- |
+| `MaterialCardView` constructor callsites → `SpotifyRoundy.afterMaterialCardInit(View)` | `CARD_CONSTRUCTOR_HOOKS` + `injectCardConstructorHooks` | New Material cards start with default radius/clipping; `setRadius` calls may still correct radius when explicitly invoked, but cards are not clipped to outline on creation. |
+| `EncoreCard` constructor callsites → `SpotifyRoundy.afterEncoreCardInit(View)` | same; constant `ENCORE_CARD_CLASS = L.../EncoreCard;` | Spotify's own Encore cards appear square / unclipped; if class moved, update the constant or no callsites match. |
+| Every app `onAttachedToWindow()V` override → `SpotifyRoundy.onViewAttached(View)` | `injectViewAttachHooks` | Container/card/artwork/view-group heuristics never run on attach; many non-card outlines/rounding disappear. |
+| `BottomSheetBehavior.h(CoordinatorLayout, View, I)Z` entry → `SpotifyRoundy.afterBottomSheetChild(Object,Object,View)` | `injectBottomSheetHook` | Bottom sheets keep square top corners and wrong outline clipping. |
+
+Notes on the helper behavior:
+
+- **Card radius** reflection calls public `setRadius(float)`; if Spotify/Material
+  changes the method name/signature or hidden class, `cardSetRadius` catches and
+  ignores the error. `afterCardInit` clips to outline and sets radius `24dp`.
+- **Artwork radius**: current code remaps **any artwork radius `1..12dp` to
+  `24dp`** for both `getRadius()` and `getContentRadius()` (see
+  `adjustArtworkRadius`). Older notes about upstream `6 -> dp16`, `7 -> dp24`
+  are **not** what this implementation does; update the constants/logic here if
+  upstream behavior changes. `artworkGetContentRadius` uses
+  `getDeclaredMethod` with `setAccessible(true)` specifically because it may be
+  private; keep `allowDirect=true` for that key while direct callsites exist.
+- **ImageView wrapper type safety**: wrappers #30–#33 pass the receiver to a
+  helper whose Java parameter is `android.widget.ImageView`. If a future
+  `AppCompatImageView`/`ArtworkView` no longer extends `ImageView`, static
+  verification fails; change the helper parameter accordingly.
+- **GradientDrawable corner remap**: only `1dp <= radius <= 10dp` (not 12dp) in
+  `gradientSetCornerRadius`/`gradientSetCornerRadii`; eligible values become
+  `24dp`, subject to `skipDrawable`.
+- **Outline/Canvas/Path remaps** apply to large shapes and skip switch-like
+  views/stack traces; thresholds are in dp in `SpotifyRoundy.java`.
+- **BottomSheetBehavior lookup**: the current patch expects material class
+  `Lcom/google/android/material/bottomsheet/BottomSheetBehavior;`, method name
+  `h`, returns `Z`, params `(Landroidx/coordinatorlayout/widget/CoordinatorLayout;Landroid/view/View;I)`.
+  It computes parameter registers and calls the 3-arg overload with
+  `(behavior, parent, child)`. If the method is missing it silently returns (no
+  patch error), so a future Material upgrade can drop the hook silently.
+
+### Rediscover it
+
+```bash
+# Find app classes named ArtworkView and EncoreCard.
+find /tmp/spotify-<version>/smali* \( -name 'ArtworkView.smali' -o -name 'EncoreCard.smali' \)
+grep -R -n --include='*.smali' '^\.class.*ArtworkView;' /tmp/spotify-<version>/smali*
+grep -R -n --include='*.smali' '^\.class.*EncoreCard;' /tmp/spotify-<version>/smali*
+
+# Find BottomSheetBehavior layout-child method by signature (not just line numbers).
+grep -R -n -A8 '^\.method.* h(Landroidx/coordinatorlayout/widget/CoordinatorLayout;Landroid/view/View;I)Z' \
+  /tmp/spotify-<version>/smali*/com/google/android/material/bottomsheet/BottomSheetBehavior.smali
+
+# Find every app card constructor callsite.
+grep -R -n --include='*.smali' -B2 -A4 'invoke-direct.*MaterialCardView;-><init>' /tmp/spotify-<version>/smali*
+grep -R -n --include='*.smali' -B2 -A4 'invoke-direct.*EncoreCard;-><init>' /tmp/spotify-<version>/smali*
+
+# Check ArtworkView inheritance (must still be assignable to ImageView for #32/#33).
+grep -n '^\.super' /tmp/spotify-<version>/smali*/com/spotify/encoreconsumermobile/elements/artwork/ArtworkView.smali
+grep -n '^\.super' /tmp/spotify-<version>/smali*/com/spotify/creativeworkplatform/encore/elements/ArtworkView.smali
+```
+
+If a card/artwork class moved or was renamed, update
+`ARTWORK_VIEW_CONSUMER_CLASS`, `ARTWORK_VIEW_CREATIVE_CLASS`,
+`MATERIAL_CARD_VIEW_CLASS`, or `ENCORE_CARD_CLASS` in `SpotifyPatch.kt`, then
+update the corresponding wrapper keys in `SPOTIFY_WRAPPERS`. Also check the
+`.locals`/register injection in the card constructor hook:
+
+```smali
+invoke-static {<card-instance-reg>}, Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;->afterMaterialCardInit(Landroid/view/View;)V
+```
+
+The receiver register must be live immediately after the `<init>` invoke and
+before any instruction overwrites/reuses it. Store card instances are passed as
+`View` because both `MaterialCardView` and `EncoreCard` extend `View`; if a
+future card is not a `View`, change the hook parameter and helper descriptor.
+
+---
+
+## 7. Always-on guards, screenshots, playback, and Ravelin bypasses
+
+### 7.1 Guard callsite wrappers (entries 50–58)
+
+File: `SpotifyGuards.java`; wrapper map entries **50–58**.
+
+| # | Original callsite key | Injected helper | Symptom if callsite is missed / callsite-rewrite notes |
+| --- | --- | --- | --- |
+| 50 | `Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->forName(Ljava/lang/String;)Ljava/lang/Class;` | Spotify may detect Xposed/LSPosed/LSPatch by resolving class names; check for `[W]xph:` logs. |
+| 51 | `Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;` | Same as #50 for 3-arg overload. |
+| 52 | `Ljava/net/InetAddress;->getAllByName(Ljava/lang/String;)[Ljava/net/InetAddress;` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->getAllByName(Ljava/lang/String;)[Ljava/net/InetAddress;` | Telemetry/analytics DNS hosts resolve normally; check `[W]dns_blk:` logs. |
+| 53 | `Ljava/net/InetAddress;->getByName(Ljava/lang/String;)Ljava/net/InetAddress;` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->getByName(Ljava/lang/String;)Ljava/net/InetAddress;` | Same as #52. |
+| 54 | `Landroid/content/SharedPreferences$Editor;->remove(Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->remove(Landroid/content/SharedPreferences$Editor;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;` | Spotify's app-side preference clearing stops being blocked (log `[W]lp_block_rm:<key>` disappears). Note the guard is called only for app callsites; extension/helper prefs calls are not rewritten. |
+| 55 | `Landroid/view/Window;->setFlags(II)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->setFlags(Landroid/view/Window;II)V` | When `enable_screenshot=true`, `FLAG_SECURE` bit `0x2000` is no longer stripped from passed flags; screenshots can be black. |
+| 56 | `Landroid/view/Window;->addFlags(I)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->addFlags(Landroid/view/Window;I)V` | Same as #55 for additive flag calls. |
+| 57 | `Landroid/view/SurfaceView;->setSecure(Z)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->setSecure(Landroid/view/SurfaceView;Z)V` | Secure video/DRM surface stays secure; screenshots/screen recordings show black surface. |
+| 58 | `Landroid/media/session/MediaSession;->setPlaybackToRemote(Landroid/media/VolumeProvider;)V` | `Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;->setPlaybackToRemote(Landroid/media/session/MediaSession;Landroid/media/VolumeProvider;)V` | With `enable_web_playback=true`, Spotify can hand volume to a remote provider and break local Web Playback volume/controls; log `MediaSession: Bloccato...` disappears. |
+
+Guard behavior details:
+
+- `forName` blocks names containing (case-sensitive) `xposed`, `lsposed`, or
+  `lspatch`, throws `ClassNotFoundException`, and logs `[W]xph:<name>`.
+  If Spotify changes case/obfuscation or uses another classloader path, update
+  `isBlockedClassName`.
+- DNS guard matches host substrings:
+  `log.spotify.com`, `ads.spotify.com`, `audio2.spotify.com`,
+  `analytics.spotify.com`, `events.spotify.com`, `crashlytics.com`,
+  `branch.io`, `app-measurement.com`, `scorecardresearch.com`,
+  `firebaseremoteconfig.googleapis.com`. Blocked hosts log
+  `[W]dns_blk:<host>` and resolve to `127.0.0.1`. If ads/telemetry still reach
+  a new host, add it to `isBlockedDnsHost` (this only covers Java
+  `InetAddress` callsites).
+- `SharedPreferences.Editor.remove` reflection looks for `this$0` on the
+  editor implementation, then `mFile` on inner prefs implementation, and blocks
+  removal when the file path contains `com.spotify.music`. This depends on
+  Android framework implementation field names; if a future OS/framework or
+  Spotify uses a different prefs implementation, reflection fails silently
+  (no `lp_block_rm` log). Rediscover/redo this guard in Java; there is no
+  Spotify smali signature beyond the `Editor.remove` callsite itself.
+- Screenshot guard expects `FLAG_SECURE = 0x2000` (8192). When
+  `enable_screenshot=true` (default), it strips the bit in `setFlags`/`addFlags`
+  and calls `SurfaceView.setSecure(false)`. When screenshot pref is off it
+  delegates unchanged.
+- MediaSession guard only blocks `setPlaybackToRemote` when Web Playback pref
+  is enabled; otherwise it delegates.
+
+### 7.2 Ravelin / integrity structural patches
+
+File: `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyAntiDetectionPatch.kt`.
+These deliberately avoid hardcoded obfuscated class names where possible and
+use **stable strings or structure**. They are applied at patch time, not runtime.
+
+| Patch function | Stable fingerprint(s) | What it forces | Symptoms if stale / rediscovery |
+| --- | --- | --- | --- |
+| `patchDeviceProperties()` | Direct class `Lcom/ravelin/core/model/DeviceProperties;`, else class containing all strings `DeviceProperties(isEmulator=`, `isHookedUp=`, `isCodeIntegrityBreached=`. Primary constructor preferred if it has `Lcom/ravelin/core/model/BiometricProperties;`; otherwise fallback constructor priority with `Boolean` + `String`. | Inserts at constructor entry: every `Boolean` param becomes `Boolean.FALSE` except `isSupportedOsVersion` (the `Boolean` immediately after the install-source `String`) becomes `TRUE`; the first `String` before `BiometricProperties` becomes `"Google Play Store"`. Leaves objects/numerics/markers untouched. | Emulator/hook/root/integrity flags leak to Ravelin if matching fails; if class/constructor missing the patch **throws** `Could not find Ravelin DeviceProperties primary constructor` or `Could not find class containing: DeviceProperties(...)`. Re-find by string search. |
+| `patchRootDetector()` | Class containing both `ROOT management application detected` and `magisk`. Prefers non-`<init>` `(Z)Z`, else any non-`<init>` boolean method. | Prepends `const/4 v0, 0x0; return v0` to the chosen check. | Root/Magisk check returns true if class strings changed/method shape changed; patch **throws** if class or method missing. |
+| `patchInstallSourceAndCodeIntegrity()` | Class containing `com.sec.android.app.samsungapps` and having `(Landroid/app/Application;)Z`. | `(Application)Z` forced `true`; `(Application)String` forced `"com.android.vending"`. | Side-loaded / Samsung install source reported and code integrity flagged; patch **throws** if class or either method is missing. |
+| `patchIntegrityFeatureFlags()` | Class(es) containing `employee_validation_enabled`, `time_tracking_enabled`, and `validation_enabled`. | All no-arg boolean getters (excluding `<init>`, `equals`, `hashCode`, `toString`) forced `false`; constructor boolean parameters (for constructors with ≤8 params, all `Z`/object, at least one `Z`) zeroed. | Employee/time/validation flags activated; patch **throws** `Could not find Spotify integrity feature flag methods` if no matching class/getter. Be careful: any no-arg `Z` getter on a matched class is forced false. |
+| `patchRootCheckerNative()` | Exact class `Lcom/ravelin/core/util/security/RootCheckerNative;`; prefers boolean `(Object[])Z`, else any boolean method. | Forced `false` via early return. | Native root check leaks if class renamed/moved; currently **optional/silent skip** if class or boolean method absent. Update path or structural search if Ravelin repackages it. |
+| `patchAppSignatureChecks()` | Structural: first class with a `(Landroid/content/Context;)Z` method that reads `getPackageName` **and** calls `hasSigningCertificate` or contains a pinned colon-separated hex digest matching `^([0-9A-Fa-f]{2}:){15,}[0-9A-Fa-f]{2}$`. | Forced `true` via early return. | Repackaged app signature mismatch if check changed; **optional/silent skip** if not found. Re-scan decoded smali for `hasSigningCertificate` and colon-digest strings. If Spotify changes digest format (e.g. no colons / base64), update `COLON_HEX_DIGEST`. |
+| `patchAppSignatureTelemetry()` | Class containing `Failed to get the application signatures`, with an `invoke()Ljava/lang/Object;` method (Kotlin lambda) and a `B` byte field used by that `invoke`. | Prepends branch: if byte field is non-zero, return `""` (empty signature list); if zero, fall through to original branch (preserves other lambda behavior). | Backend receives repackaged signing certificates; **optional/silent skip** if string/lambda/byte-field shape changes. Do not blanket-return `""` for the zero branch with other lambda behavior unless verified. |
+
+#### Structural rediscovery commands
+
+```bash
+# DeviceProperties and its constructor.
+grep -R -n --include='*.smali' -F 'DeviceProperties(isEmulator=' /tmp/spotify-<version>/smali*
+grep -R -n --include='*.smali' -F 'isHookedUp=' /tmp/spotify-<version>/smali*
+find /tmp/spotify-<version>/smali* -path '*ravelin*DeviceProperties.smali'
+
+# Root detector strings.
+grep -R -n --include='*.smali' -F 'ROOT management application detected' /tmp/spotify-<version>/smali*
+grep -R -n --include='*.smali' -F 'magisk' /tmp/spotify-<version>/smali*
+
+# Install-source / integrity strings and methods.
+grep -R -n --include='*.smali' -F 'com.sec.android.app.samsungapps' /tmp/spotify-<version>/smali*
+grep -R -n --include='*.smali' -E 'employee_validation_enabled|time_tracking_enabled|validation_enabled' /tmp/spotify-<version>/smali*
+
+# RootCheckerNative class.
+find /tmp/spotify-<version>/smali* -path '*ravelin*RootCheckerNative.smali'
+
+# Signature checks and pinned digests.
+grep -R -n --include='*.smali' -F 'hasSigningCertificate' /tmp/spotify-<version>/smali*
+grep -R -n --include='*.smali' -E '([0-9A-Fa-f]{2}:){15,}[0-9A-Fa-f]{2}' /tmp/spotify-<version>/smali*
+grep -R -n --include='*.smali' -F 'getPackageName' /tmp/spotify-<version>/smali* | head -80
+
+# Signature telemetry lambda.
+grep -R -n --include='*.smali' -F 'Failed to get the application signatures' /tmp/spotify-<version>/smali*
+```
+
+For a class found by a string, inspect its constructor/field/method signatures
+with `grep -n '^\.method\|^\.field' file.smali` and verify which constructor
+the patch should target. Remember: `DeviceProperties`, root detector, install
+source, and integrity flags **fail the patch loudly** if missing; the native
+root checker, app signature check, and signature telemetry are **best-effort
+and skip silently**.
+
+---
+
+## 8. Runtime lifecycle, profile long-press settings, WebView flow
+
+These hooks do not have a single obfuscated smali method to rewrite (the UI and
+WebView code is injected into the extension), but they fail when the app's
+activity/resource/URL names change.
+
+### 8.1 Long-press settings and Window.Callback proxy
+
+File: `SpotifyRuntime.java`.
+
+- `SpotifyRuntime.init()` writes `spotify_prefs` defaults and registers
+  `Application.ActivityLifecycleCallbacks` on the Application (only if
+  `context instanceof Application`, or `getApplicationContext()` resolves to
+  one).
+- On `onActivityCreated/Started/Resumed`, it installs a dynamic `Window.Callback`
+  proxy wrapping `dispatchTouchEvent(MotionEvent)` and
+  `dispatchKeyEvent(KeyEvent)`. On resume it also logs
+  `[REVANCED_SETTINGS] Activity ready: ...`, auto-shows the WebView dialog when
+  the activity class name contains `MainActivity` and Web Playback is enabled,
+  and installs a layout scanner.
+- Long-press recognition: on touch down over a recognized profile avatar it
+  posts a 450 ms runnable; movement beyond scaled touch slop cancels; on fire it
+  cancels the touch, haptics, opens `SpotifySettingsDialog`, and swallows the
+  following `ACTION_UP`/`ACTION_MOVE` to avoid triggering Spotify's own profile
+  click.
+
+Recognized profile resource IDs in `SpotifyRuntime.java`:
+
+- `PROFILE_VIEW_IDS`: `profile_image`, `profile_button`,
+  `actionbar_item_profile`, `privacy_settings_button`,
+  `actionbar_item_settings`, `avatar`, `user_avatar`, `faceview`,
+  `faceheader_image`, `faceheader`, `profile_title`, `edit_picture_faceview`
+- `TOUCH_PROFILE_IDS`: `profile_image`, `avatar`, `user_avatar`, `faceview`,
+  `actionbar_item_profile`
+- Additional touch path: `faceheader_image`, `compose_view` accessibility node
+  descriptions containing `profil`/`perfil`/`avatar`/`picture`/`immagine`, and
+  geometry/profile-page fallbacks (`page_loader_view`,
+  `section_heading2_title`, `empty_section_view_title`, profile marker texts
+  such as `follower`/`seguiti`/`following`/`Modifica`/`Edit profile`/`Playlist`,
+  or content description containing `profil`). There is also a top-left
+  geometry fallback. These are broad recovery paths; if all fail, inspect
+  decoded layouts/resources for new IDs/classes.
+
+Symptoms and diagnosis:
+
+| Symptom | Check |
+| --- | --- |
+| No `[REVANCED_SETTINGS] Activity ready` log | Bootstrap failed (section 3) or Application not available for lifecycle registration. |
+| `Activity ready` logs appear, but long-press avatar does nothing | Check log for `Hooked profile view` and `Target ... avatar rect`. If no hooked profile views, update `PROFILE_VIEW_IDS`/`isProfileView`/`scanProfileViews` after inspecting the current profile screen resource IDs/class names. If no target rect on press, update touch IDs/geometry/profile markers. |
+| Long-press opens settings only in one location | Likely one path (e.g. faceheader vs top-left/accessibility geometry) is matching; update stale IDs/markers. |
+| Haptic fires and profile opens but no settings | `Long press triggered...` vs `Opening SettingsSheet dialog` logs distinguish state machine from dialog failure; inspect exceptions or `SpotifySettingsDialog.show`. |
+| Settings sheet fails to open because Window.Callback proxy is missing | Ensure lifecycle callbacks installed; Spotify may replace its `Window.Callback` after resume without another lifecycle event. Inspect/consider re-wrapping or hooking `Window.setCallback` if future versions do this. |
+| Web Player auto-dialog never opens | Check Activity class still contains `MainActivity` (both resumed auto-show and destroyed cleanup conditions in `SpotifyRuntime.java`), preference `enable_web_playback=true`, and manually open via settings → Connect Web Player. |
+| Volume keys don't control `STREAM_MUSIC` while Web Playback enabled | Check `enable_web_playback=true`, proxy installed, and key events reaching the Window.Callback. The proxy intercepts `ACTION_DOWN` volume up/down only when pref is true. |
+
+Resource-ID/smali rediscovery:
+
+```bash
+# Decoded resource name table (apktool public IDs) and layout references.
+grep -R -n -E 'name="(profile_image|profile_button|actionbar_item_profile|privacy_settings_button|actionbar_item_settings|avatar|user_avatar|faceview|faceheader_image|faceheader|profile_title|edit_picture_faceview|compose_view)"' \
+  /tmp/spotify-<version>/res/values* 2>/dev/null | head -80
+grep -R -n --include='*.xml' -E '@(id/)?(profile_image|avatar|faceview|compose_view)' /tmp/spotify-<version>/res | head -80
+
+# Find app classes/methods handling profile/avatar views.
+grep -R -n --include='*.smali' -i -E 'profile_image|faceheader|ProfileButtonView|FaceView|SettingsButton' \
+  /tmp/spotify-<version>/smali* | head -80
+
+# Find the MainActivity class if renamed/moved.
+grep -R -n --include='*.smali' '^\.class.*MainActivity' /tmp/spotify-<version>/smali* | head
+```
+
+If IDs change, update both arrays and any literal ID lookups/log messages in
+`SpotifyRuntime.java`. If the profile screen uses new classes/descriptions,
+update `isProfileView`, `isProfilePageMarker`, `findAvatarNode`, and fallback
+geometry. This is runtime UI code, not a smali callsite rewrite.
+
+### 8.2 Preferences
+
+`spotify_prefs` defaults written by `SpotifyPrefs.writeDefaults`:
+
+| Key | Default | Settings row | Used by |
+| --- | --- | --- | --- |
+| `enable_adblock` | `true` | Enable AdBlock | `SpotifyHttp.processRequest` |
+| `enable_monet` | `true` | Enable Monet Theme | `SpotifyMonet.monetEnabled` |
+| `enable_round_ui` | `true` | Enable RoundyUI | `SpotifyRoundy.roundyEnabled` |
+| `enable_screenshot` | `true` | Disable Screenshot Restriction | `SpotifyGuards` screenshot wrappers |
+| `enable_web_playback` | `false` | Force Web Player ID | `SpotifyHttp`, `SpotifyRuntime` volume/MediaSession/WebView auto-show |
+| `enable_network_logger` | `false` | Enable Network Logger | `SpotifyHttp.logRequest` |
+| `web_device_id` | absent | populated by WebView | `SpotifyHttp.applyWebPlayback` |
+| `web_cookies` | absent | populated by WebView/WebApp | `SpotifyWebDialog` restore |
+| `enable_premium` | `true` (hidden compatibility key) | intentionally hidden | not exposed, kept for imported prefs |
+
+The prefs XML file is made world-readable after defaults/settings changes. The
+settings sheet rows are created in `SpotifySettingsDialog.java`; the Premium
+toggle is intentionally absent and Premium-only hooks are omitted. If a UI row
+is missing or Premium appears, that is a UI code issue, not a missing smali
+hook.
+
+### 8.3 WebView login / cookie / device ID helper
+
+File: `SpotifyWebDialog.java` (plus `WebApp.java`).
+
+The WebView flow is almost entirely self-contained extension Java; it does not
+require app smali callsite rewrites beyond:
+
+1. Bootstrap/lifecycle auto-show: `SpotifyRuntime` calls
+   `SpotifyWebDialog.show(activity)` on resume for activities whose class name
+   contains `MainActivity` when `enable_web_playback=true`; the settings sheet
+   "Connect Web Player" button and Web Playback toggle also call `show()`.
+2. Extension class `app.morphe.extension.spotify.misc.fix.WebApp` is bundled in
+   `extensions/spotify`; `SpotifyWebDialog.captureCookies` reaches it by
+   reflection (`onCookiesCaptured(String)`), with a direct prefs fallback.
+   There is no app smali invocation to patch for `WebApp`.
+
+Key behaviors and symptoms:
+
+| Behavior | Strings/routes used | Symptom if Spotify/web changes |
+| --- | --- | --- |
+| Create a 1×1 WebView dialog (debugging enabled, JS/dom storage/cookies/desktop UA, JS bridge `androidBridge`); it switches fullscreen for `accounts.spotify.com`/login URLs and back to 1×1 on `open.spotify.com` | `new WebView(activity)`, `androidBridge`, `toggleLayout(true/false)` | Dialog appears at wrong size or not at all; inspect `create()`, `toggleLayout`, and lifecycle auto-show condition. |
+| Restore saved cookies or load login/open.spotify.com | Cookie string stored under `web_cookies`; URLs `https://open.spotify.com`, `https://accounts.spotify.com/login?continue=...` | Log `dhpOS: No saved cookies...` vs `Restored cookies...` tells path. If login page changes URL/markers, update `LOGIN_URL`, `OPEN_SPOTIFY`, UA rules. |
+| Capture Spotify cookies | `CookieManager.getCookie` for `https://open.spotify.com`, `https://accounts.spotify.com`, `https://spotify.com`; requires non-empty `sp_dc` | No `Found sp_dc cookie` log and cookies not saved; inspect whether cookie name/domain changed, update capture URLs/name. |
+| Intercept device ID | URL check `url.contains("/connect-state/v1/devices/hobs_")`; `handleDeviceCapture` looks for marker `/hobs_`, extracts ID, saves `web_device_id`, sets `enable_web_playback=true`, logs `Captured Device ID` and `Web Player Ready` | Toggle on but no Web device ID: inspect logged network URLs/traffic; update URL marker/path. Existing `onIdFound` JS bridge can also save an ID if JS calls it. |
+| Capture Bearer token | Request header `Authorization: Bearer ...` on intercepted device URL | `Captured Token from Java header` absent; token is logged only (not persisted). |
+| Inject session/desktop JS and hide page | JS hooks `__morpheSessionHooked`, selector `[data-testid="control-button-playpause"]`, `spoofJs`, `injectHideCss` | WebView becomes visible/ugly or playback test logs `[W]play:nf`; update JS selectors/CSS in `SpotifyWebDialog.java`. |
+| Block Web ads/telemetry/assets | `AUDIO_AD_PREFIXES` (`adstudio`, `/ads/`, `/mp3-ad/`), `TELEMETRY_MARKERS`, `EVENT_PATHS`, `BLOCKED_ASSET_EXTENSIONS`, CSS hide | Web audio ads play or telemetry loads; logs `AdBlock: Sniping Audio Ad -> <url>` confirm audio path. Add new markers in Java. |
+| Widevine/connect diagnostics | HTTP 429 on URL containing `widevine-license`; HTTP 402 on URL containing `player/command` | Logs show rate-limit/command refusal; adjust if endpoints change. |
+| Keepalive | Evaluates `1+1` every 2 seconds while dialog exists | Web playback stops/idles if keepalive removed; not a smali hook. |
+
+WebView logcat smoke sequence (fresh login, then next launch):
+
+```text
+# Fresh login:
+dhpOS: No saved cookies, loading login...
+SpotifyWebDialog: Found sp_dc cookie, passing to WebApp via reflection
+Saved Spotify web cookies                       # tag: SpotifyWebDialog (WebApp)
+dhpOS: Captured Device ID: hobs_...             # after open.spotify.com loads and calls connect-state
+SpotifyWebConnect: Successfully saved Web Device ID: hobs_...
+Web Player Ready
+
+# Later launch with saved cookies:
+dhpOS: Restored cookies, loading open.spotify.com...
+```
+
+If `Found sp_dc` appears but device ID is never captured, the login/cookie part
+works; focus on the `/connect-state/v1/devices/hobs_` request interception and
+the `HttpRequest`/WebView URL changes. If device ID is saved but app HTTP
+requests are not spoofed, focus on the `NativeHttpConnection` hook (section 4)
+and `web_device_id` presence.
+
+---
+
+## 9. Intentionally omitted / unmapped upstream hooks
+
+Do **not** assume these are implemented just because they existed in upstream
+`upgraded-disco`. The current direct port has no helper or callsite mapping for:
+
+- `LoadedFlags.get` — upstream feature/loaded-flag hook; no direct helper in
+  this module (no `PlaybackState`/`nativeIsPlaying` hook implementation either).
+- `AdsSettings.isAdsEnabled`
+- `CountdownBarView.onMeasure`
+- `MaterialShapeDrawable`
+- `p.iv21.e`
+- `p.iqu.a`
+- Premium-only hooks: `UnlockPremium`, `LogOutPatch`, `SanitizeSharingLinks`,
+  `FixThirdPartyLaunchersWidgets`, `PlaybackMonitor`.
+
+The previous maintainer notes also listed upstream `zx`/`zy`/`zz`/`zza`/`ay`;
+do not treat those class names as proof of a specific current helper mapping
+without re-checking the source. Current guard behavior is exactly what is
+implemented in `SpotifyGuards.java` and `SpotifyAntiDetectionPatch.kt` as listed
+above. If a future port needs one of these omitted hooks, rediscover it from its
+symptom:
+
+1. Identify the user-visible failure (ads enabled flag ignored, premium gating,
+   playback state not updated, countdown bar measuring incorrectly, share link
+   sanitization missing, etc.).
+2. Search decoded smali for surviving strings and framework APIs around that
+   feature (never rely only on old obfuscated class names).
+3. Check `upgraded-disco` upstream only as a behavior reference, then translate
+   to a wrapper/structural patch in `SpotifyPatch.kt`/`SpotifyAntiDetectionPatch.kt`
+   plus extension Java. Do not add Pine for Spotify and do not port the
+   Premium-only list unless intentionally changing product scope.
+
+---
+
+## 10. Version-port checklist
+
+1. Decode the new APK with `apktool` into a fresh temp directory.
+2. Use the symptom table above to identify which groups changed.
+3. Re-find every failing key with the grep/`new-instance`/hierarchy recipes and
+   update constants/keys in `SpotifyPatch.kt` and structural fingerprints in
+   `SpotifyAntiDetectionPatch.kt`.
+4. Confirm Java helper descriptors match every original key:
+   ```bash
+   javac --release 17 -cp /path/to/android.jar -d /tmp/spotify-classes \
+     $(find extensions/spotify/src/main/java -name '*.java')
+   javap -classpath /tmp/spotify-classes -s \
+     dhp.tpl.groupstickerfix.spotify.SpotifyMonet \
+     dhp.tpl.groupstickerfix.spotify.SpotifyRoundy \
+     dhp.tpl.groupstickerfix.spotify.SpotifyGuards \
+     dhp.tpl.groupstickerfix.spotify.SpotifyHttp
+   ```
+5. Verify `SPOTIFY_WRAPPERS` original keys actually appear in the decoded smali
+   and every helper method exists.
+6. Compile Kotlin:
+   ```bash
+   ./gradlew :patches:compileKotlin --no-daemon --console=plain
+   ```
+   Full bundle build (CI or local Android SDK):
+   ```bash
+   ./gradlew :patches:buildAndroid --no-daemon --console=plain
+   ```
+7. Update `COMPATIBILITY_SPOTIFY` (`Constants.kt`) target version/description if
+   porting to a new Spotify version. Keep `extensions/extension` untouched.
+8. Test the built `.mpp` on a clean target APK/device; use
+   `adb logcat -s RevancedXposed:* SpotifyWebDialog:* AndroidRuntime:E` and the
+   symptom checks. Keep temporary APKs, decoded trees, SDKs, caches, and build
+   outputs out of git/clean them up after verification.
