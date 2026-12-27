@@ -1,3 +1,35 @@
+## [1.1.1](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/compare/v1.1.0...v1.1.1) (2026-12-27)
+
+### ✨ New Features
+
+* **spotify:** persist WebView login, enable autofill, clear on logout ([e2a32c7](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/commit/e2a32c7220696acebaf671409ed7a55508742c55))
+
+### 🐛 Bug Fixes
+
+* **ci:** refresh dev channel after stable releases ([86b6ad1](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/commit/86b6ad1bcb8853b273e0cfe7c250ba567dfa97dd))
+
+### 📝 Documentation
+
+* add AGENTS.md guide for future AI agents ([d52d211](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/commit/d52d211077848895c05122ddaf942b892cf2ffb3))
+
+## [1.1.1-dev.40](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/compare/v1.1.1-dev.39...v1.1.1-dev.40) (2026-12-27)
+
+### ✨ New Features
+
+* **spotify:** persist WebView login, enable autofill, clear on logout ([e2a32c7](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/commit/e2a32c7220696acebaf671409ed7a55508742c55))
+
+## [1.1.1-dev.39](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/compare/v1.1.1-dev.38...v1.1.1-dev.39) (2026-12-27)
+
+### 📝 Documentation
+
+* add AGENTS.md guide for future AI agents ([d52d211](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/commit/d52d211077848895c05122ddaf942b892cf2ffb3))
+
+## [1.1.1-dev.38](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/compare/v1.1.0...v1.1.1-dev.38) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* **ci:** refresh dev channel after stable releases ([86b6ad1](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/commit/86b6ad1bcb8853b273e0cfe7c250ba567dfa97dd))
+
 ## [1.1.0](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/compare/v1.0.9...v1.1.0) (2026-12-27)
 
 ### ✨ New Features
