@@ -10,6 +10,13 @@ Click the button below, or manually add this repository URL in Morphe Manager: `
   <img src=".github/assets/add-to-morphe.svg" alt="Add to Morphe" height="48">
 </a>
 
+### Stable and dev (pre-release) channels
+
+- **Stable channel (`main`)** — `patches-bundle.json` and `CHANGELOG.md` are updated for stable releases. Use the Add to Morphe button or add `https://github.com/huanhoahongso3-collab/groupstickerfix-morphe` as a source.
+- **Dev channel (`dev`)** — every push to `main` publishes a new `X.Y.Z-dev.N` prerelease, updates `patches-bundle.json` on the `dev` branch, and commits a dev `CHANGELOG.md`. Dev versions always use the next version base above the latest stable release, so a dev build always compares newer than stable.
+- **Enable dev patches in Morphe Manager** — add this repository using the repository URL or Add to Morphe button (not a `refs/heads/...`, pull request, or release/tag URL, which Morphe Manager keeps as a fixed source). Open **Sources**, expand **GroupStickerFix Morphe Patches**, and turn on **Pre-release patches**. Morphe Manager reads both the `main` and `dev` manifests and selects the newer version; with the toggle on, that is the `dev` build until the next stable release catches up. If the toggle is missing, remove the source and re-add it from the repository URL so Manager normalizes it to a branch endpoint.
+- **Release changelogs** — `CHANGELOG.md` on both branches and every GitHub release body are generated automatically from conventional commit messages. Full history is built from repository tags down to the oldest release (`v1.0.0`), including prerelease entries in the dev changelog.
+
 > **Prerequisite:** Install the **Group Sticker Fix** module APK from the [original GroupStickerFix repository](https://github.com/huanhoahongso3-collab/GroupStickerFix/releases) on your device. This Morphe bundle loads that module dynamically at runtime.
 
 Instead of re-implementing every hook as fragile static smali patches, this bundle injects [Pine](https://github.com/canyie/pine) (`core:0.3.0` + `xposed:0.2.0`) and a lightweight runtime loader (`GroupStickerFixLoader`) into the target app's `Application` startup. When the patched app launches, it dynamically loads the **installed** `GroupStickerFix` APK from `/data/app/...` via `PineXposed` — keeping all DexKit-based hooks working across **any app version** supported by your module.
