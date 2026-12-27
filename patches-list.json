@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file. If you are not using semantic release, then on every release regenerate this file by running \"./gradlew generatePatchesList\" and commit patches-list.json with patches-bundle.json",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "patches": [
     {
       "name": "GroupStickerFix (Non-Root Module Loader)",
@@ -67,7 +67,7 @@
     },
     {
       "name": "Spotify AdBlock",
-      "description": "Blocks Spotify 9.2.14.22 ad and tracking HTTP requests in NativeHttpConnection.send (controlled by the enable_adblock preference).",
+      "description": "Blocks Spotify 9.2.14.22 ad and tracking HTTP requests in NativeHttpConnection.send.",
       "default": true,
       "category": "Spotify",
       "compatiblePackages": [
@@ -148,7 +148,7 @@
     },
     {
       "name": "Spotify Network Logger",
-      "description": "Logs Spotify 9.2.14.22 HTTP requests from NativeHttpConnection.send when the enable_network_logger preference is enabled.",
+      "description": "Logs Spotify 9.2.14.22 HTTP requests from NativeHttpConnection.send.",
       "default": true,
       "category": "Spotify",
       "compatiblePackages": [
@@ -201,8 +201,8 @@
       "options": []
     },
     {
-      "name": "Spotify Runtime & Settings",
-      "description": "Shared Spotify 9.2.14.22 runtime bootstrap: writes spotify_prefs defaults, wraps Window.Callback for the profile-avatar long-press settings sheet, handles Web Player volume keys, and loads the injected Spotify helper classes.",
+      "name": "Spotify Runtime",
+      "description": "Shared Spotify 9.2.14.22 runtime bootstrap: registers lifecycle callbacks, initializes Monet colors, handles Web Player startup and volume keys, and loads the injected Spotify helper classes.",
       "default": true,
       "category": "Spotify",
       "compatiblePackages": [
@@ -229,7 +229,7 @@
     },
     {
       "name": "Spotify Screenshot Restriction Bypass",
-      "description": "Removes FLAG_SECURE and secure SurfaceView protection from Spotify 9.2.14.22 so screenshots and screen recordings work (controlled by enable_screenshot).",
+      "description": "Removes FLAG_SECURE and secure SurfaceView protection from Spotify 9.2.14.22 so screenshots and screen recordings work.",
       "default": true,
       "category": "Spotify",
       "compatiblePackages": [
@@ -256,7 +256,7 @@
     },
     {
       "name": "Spotify Web Player",
-      "description": "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests and keeps playback volume local while the WebView login helper is active (controlled by enable_web_playback).",
+      "description": "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests, keeps playback volume local, and automatically opens the WebView login at startup.",
       "default": true,
       "category": "Spotify",
       "compatiblePackages": [
