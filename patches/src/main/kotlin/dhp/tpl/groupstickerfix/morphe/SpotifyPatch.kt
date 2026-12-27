@@ -1,10 +1,12 @@
 package dhp.tpl.groupstickerfix.morphe
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.extensions.InstructionExtensions.instructionsOrNull
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
@@ -439,15 +441,8 @@ val spotifyScreenshotPatch = bytecodePatch(
     }
 }
 
-private fun BytecodePatchContext.patchableClasses(): List<ClassDef> {
-    val result = mutableListOf<ClassDef>()
-    classDefForEach { classDef ->
-        val type = classDef.type
-        if (!type.startsWith(SPOTIFY_EXT_CLASS_PREFIX) && !type.startsWith(WEB_APP_CLASS_PREFIX)) {
-            result.add(classDef)
-        }
-    }
-    return result
+private fun isPatchableClassType(type: String): Boolean {
+    return !type.startsWith(SPOTIFY_EXT_CLASS_PREFIX) && !type.startsWith(WEB_APP_CLASS_PREFIX)
 }
 
 private fun methodDescriptor(reference: MethodReference): String {
@@ -455,8 +450,19 @@ private fun methodDescriptor(reference: MethodReference): String {
         reference.returnType
 }
 
-private fun methodKey(reference: MethodReference): String {
-    return "${reference.definingClass}->${reference.name}${methodDescriptor(reference)}"
+internal fun sameMethodSignature(first: Method, second: Method): Boolean {
+    if (first.name != second.name || first.returnType != second.returnType) return false
+    val firstParams = first.parameterTypes
+    val secondParams = second.parameterTypes
+    if (firstParams.size != secondParams.size) return false
+    for (index in firstParams.indices) {
+        if (firstParams[index].toString() != secondParams[index].toString()) return false
+    }
+    return true
+}
+
+internal fun MutableClass.mutableMethodFor(original: Method): MutableMethod? {
+    return methods.firstOrNull { sameMethodSignature(it, original) }
 }
 
 private fun isRangeInvoke(opcode: Opcode): Boolean {
@@ -520,22 +526,82 @@ private fun staticInvokeText(registers: List<Int>, target: String): String {
     }
 }
 
+private data class InstructionReplacement(
+    val index: Int,
+    val smali: String,
+)
+
+private data class MethodReplacements(
+    val method: Method,
+    val replacements: List<InstructionReplacement>,
+)
+
+private data class MethodInsertions(
+    val method: Method,
+    val insertions: List<InstructionReplacement>,
+)
+
+private data class ConstructorCandidate(
+    val invokeIndex: Int,
+    val definingClass: String,
+    val descriptor: String,
+    val receiver: Int,
+    val isRange: Boolean,
+)
+
+private fun BytecodePatchContext.applyInstructionReplacements(
+    classDef: ClassDef,
+    pending: List<MethodReplacements>,
+) {
+    val mutableClass = mutableClassDefBy(classDef)
+    for ((originalMethod, replacements) in pending) {
+        val method = mutableClass.mutableMethodFor(originalMethod) ?: continue
+        for ((index, smali) in replacements) {
+            method.replaceInstruction(index, smali)
+        }
+    }
+}
+
+private fun buildWrapperLookup(wrappers: Map<String, WrapperSpec>): Map<String, Map<String, WrapperSpec>> {
+    val result = HashMap<String, MutableMap<String, WrapperSpec>>()
+    for ((key, spec) in wrappers) {
+        val separator = key.indexOf("->")
+        if (separator <= 0) continue
+        val definingClass = key.substring(0, separator)
+        val methodPart = key.substring(separator + 2)
+        result.getOrPut(definingClass) { HashMap() }[methodPart] = spec
+    }
+    return result
+}
+
 private fun BytecodePatchContext.applyCallsiteRewrites(wrappers: Map<String, WrapperSpec>) {
-    for (classDef in patchableClasses()) {
-        val mutableClass = mutableClassDefBy(classDef)
-        for (method in mutableClass.methods) {
-            val implementation = method.implementation ?: continue
-            val instructions = implementation.instructions.toList()
+    if (wrappers.isEmpty()) return
+    val wrappersByDefiningClass = buildWrapperLookup(wrappers)
+
+    classDefForEach { classDef ->
+        if (!isPatchableClassType(classDef.type)) return@classDefForEach
+        var pending: MutableList<MethodReplacements>? = null
+
+        for (method in classDef.methods) {
+            val instructions = method.instructionsOrNull ?: continue
+            var replacements: MutableList<InstructionReplacement>? = null
             for ((index, instruction) in instructions.withIndex()) {
                 if (instruction.opcode !in REWRITABLE_OPCODES) continue
                 val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference ?: continue
-                val spec = wrappers[methodKey(reference)] ?: continue
+                val candidates = wrappersByDefiningClass[reference.definingClass] ?: continue
+                val spec = candidates["${reference.name}${methodDescriptor(reference)}"] ?: continue
                 if (isDirectInvoke(instruction.opcode) && !spec.allowDirect) continue
                 val opcode = if (isRangeInvoke(instruction.opcode)) "invoke-static/range" else "invoke-static"
                 val replacement = "$opcode ${registerListText(instruction)}, ${spec.wrapperReference}"
-                method.replaceInstruction(index, replacement)
+                val list = replacements ?: ArrayList<InstructionReplacement>().also { replacements = it }
+                list.add(InstructionReplacement(index, replacement))
             }
+            val methodReplacements = replacements ?: continue
+            val classPending = pending ?: ArrayList<MethodReplacements>().also { pending = it }
+            classPending.add(MethodReplacements(method, methodReplacements))
         }
+
+        pending?.let { applyInstructionReplacements(classDef, it) }
     }
 }
 
@@ -548,35 +614,66 @@ private fun isDirectInvoke(opcode: Opcode): Boolean {
 }
 
 private fun BytecodePatchContext.rewriteConstructors() {
-    for (classDef in patchableClasses()) {
-        val mutableClass = mutableClassDefBy(classDef)
-        for (method in mutableClass.methods) {
-            val implementation = method.implementation ?: continue
-            val instructions = implementation.instructions.toList()
+    classDefForEach { classDef ->
+        if (!isPatchableClassType(classDef.type)) return@classDefForEach
+        var pending: MutableList<MethodReplacements>? = null
+
+        for (method in classDef.methods) {
+            val instructions = method.instructionsOrNull ?: continue
+            var candidates: MutableList<ConstructorCandidate>? = null
             for ((index, instruction) in instructions.withIndex()) {
                 if (!isDirectInvoke(instruction.opcode)) continue
                 val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference ?: continue
                 if (reference.name != "<init>") continue
-                val subclass = CONSTRUCTOR_SUBCLASSES[reference.definingClass] ?: continue
+                val definingClass = reference.definingClass
+                if (definingClass !in CONSTRUCTOR_SUBCLASSES) continue
                 val descriptor = methodDescriptor(reference)
-                if (descriptor !in SUPPORTED_CONSTRUCTOR_DESCRIPTORS[reference.definingClass].orEmpty()) {
+                if (descriptor !in SUPPORTED_CONSTRUCTOR_DESCRIPTORS[definingClass].orEmpty()) {
                     continue
                 }
                 val receiver = firstRegister(instruction) ?: continue
-                val newInstanceIndex = findMatchingNewInstance(
-                    instructions = instructions,
+                val candidate = ConstructorCandidate(
                     invokeIndex = index,
+                    definingClass = definingClass,
+                    descriptor = descriptor,
                     receiver = receiver,
-                    expectedType = reference.definingClass,
+                    isRange = isRangeInvoke(instruction.opcode),
+                )
+                val list = candidates ?: ArrayList<ConstructorCandidate>().also { candidates = it }
+                list.add(candidate)
+            }
+            val methodCandidates = candidates ?: continue
+
+            // Only matching methods are materialized, so methods without these constructors
+            // never copy their instructions into builder objects.
+            val instructionSnapshot = instructions.toList()
+            val replacements = ArrayList<InstructionReplacement>(methodCandidates.size * 2)
+            for (candidate in methodCandidates) {
+                val newInstanceIndex = findMatchingNewInstance(
+                    instructions = instructionSnapshot,
+                    invokeIndex = candidate.invokeIndex,
+                    receiver = candidate.receiver,
+                    expectedType = candidate.definingClass,
                 ) ?: continue
-                val invokeOpcode = if (isRangeInvoke(instruction.opcode)) "invoke-direct/range" else "invoke-direct"
-                method.replaceInstruction(newInstanceIndex, "new-instance v$receiver, $subclass")
-                method.replaceInstruction(
-                    index,
-                    "$invokeOpcode ${registerListText(instruction)}, $subclass-><init>$descriptor",
+                val subclass = CONSTRUCTOR_SUBCLASSES.getValue(candidate.definingClass)
+                val invokeOpcode = if (candidate.isRange) "invoke-direct/range" else "invoke-direct"
+                val invokeInstruction = instructionSnapshot[candidate.invokeIndex]
+                replacements.add(
+                    InstructionReplacement(newInstanceIndex, "new-instance v${candidate.receiver}, $subclass")
+                )
+                replacements.add(
+                    InstructionReplacement(
+                        candidate.invokeIndex,
+                        "$invokeOpcode ${registerListText(invokeInstruction)}, $subclass-><init>${candidate.descriptor}",
+                    )
                 )
             }
+            if (replacements.isEmpty()) continue
+            val classPending = pending ?: ArrayList<MethodReplacements>().also { pending = it }
+            classPending.add(MethodReplacements(method, replacements))
         }
+
+        pending?.let { applyInstructionReplacements(classDef, it) }
     }
 }
 
@@ -598,22 +695,34 @@ private fun findMatchingNewInstance(
 }
 
 private fun BytecodePatchContext.injectCardConstructorHooks() {
-    for (classDef in patchableClasses()) {
-        val mutableClass = mutableClassDefBy(classDef)
-        for (method in mutableClass.methods) {
-            val implementation = method.implementation ?: continue
-            val instructions = implementation.instructions.toList()
-            val insertions = mutableListOf<Pair<Int, String>>()
+    classDefForEach { classDef ->
+        if (!isPatchableClassType(classDef.type)) return@classDefForEach
+        var pending: MutableList<MethodInsertions>? = null
+
+        for (method in classDef.methods) {
+            val instructions = method.instructionsOrNull ?: continue
+            var insertions: MutableList<InstructionReplacement>? = null
             for ((index, instruction) in instructions.withIndex()) {
                 if (!isDirectInvoke(instruction.opcode)) continue
                 val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference ?: continue
                 if (reference.name != "<init>") continue
                 val hook = CARD_CONSTRUCTOR_HOOKS[reference.definingClass] ?: continue
                 val receiver = firstRegister(instruction) ?: continue
-                insertions.add((index + 1) to staticInvokeText(listOf(receiver), hook))
+                val list = insertions ?: ArrayList<InstructionReplacement>().also { insertions = it }
+                list.add(InstructionReplacement(index + 1, staticInvokeText(listOf(receiver), hook)))
             }
-            for ((index, code) in insertions.sortedByDescending { it.first }) {
-                method.addInstructions(index, code)
+            val methodInsertions = insertions ?: continue
+            methodInsertions.sortByDescending { it.index }
+            val classPending = pending ?: ArrayList<MethodInsertions>().also { pending = it }
+            classPending.add(MethodInsertions(method, methodInsertions))
+        }
+
+        val classPending = pending ?: return@classDefForEach
+        val mutableClass = mutableClassDefBy(classDef)
+        for ((originalMethod, insertions) in classPending) {
+            val method = mutableClass.mutableMethodFor(originalMethod) ?: continue
+            for ((index, smali) in insertions) {
+                method.addInstructions(index, smali)
             }
         }
     }
@@ -629,10 +738,12 @@ private fun BytecodePatchContext.injectSpotifyBootstrap() {
     )
     if (attachBaseContext != null) {
         val insertIndex = findAfterSuperCall(attachBaseContext, "attachBaseContext")
-        val registers = parameterRegisters(attachBaseContext)
-        if (insertIndex != null && registers.isNotEmpty()) {
-            attachBaseContext.addInstructions(insertIndex, staticInvokeText(listOf(registers[0]), initTarget))
-            return
+        if (insertIndex != null) {
+            val registers = parameterRegisters(attachBaseContext)
+            if (registers.isNotEmpty()) {
+                attachBaseContext.addInstructions(insertIndex, staticInvokeText(listOf(registers[0]), initTarget))
+                return
+            }
         }
     }
 
@@ -649,6 +760,21 @@ private fun BytecodePatchContext.injectSpotifyBootstrap() {
     onCreate.addInstructions(insertIndex, staticInvokeText(listOf(registers[0]), initTarget))
 }
 
+private fun methodSignatureMatches(
+    method: Method,
+    name: String,
+    returnType: String,
+    params: List<String>,
+): Boolean {
+    if (method.name != name || method.returnType != returnType) return false
+    val parameterTypes = method.parameterTypes
+    if (parameterTypes.size != params.size) return false
+    for (index in params.indices) {
+        if (parameterTypes[index].toString() != params[index]) return false
+    }
+    return true
+}
+
 private fun BytecodePatchContext.findMethodInHierarchy(
     startType: String,
     name: String,
@@ -663,25 +789,19 @@ private fun BytecodePatchContext.findMethodInHierarchy(
         }
         val classDef = classDefByOrNull(currentType) ?: return null
         val match = classDef.methods.firstOrNull { method ->
-            method.name == name &&
-                method.returnType == "V" &&
-                method.parameterTypes.map { it.toString() } == params
+            methodSignatureMatches(method, name, "V", params)
         }
         if (match != null) {
-            val mutableClass = mutableClassDefBy(currentType)
-            return mutableClass.methods.firstOrNull { method ->
-                method.name == name &&
-                    method.returnType == "V" &&
-                    method.parameterTypes.map { it.toString() } == params
-            }
+            val mutableClass = mutableClassDefBy(classDef)
+            return mutableClass.mutableMethodFor(match)
         }
         currentType = classDef.superclass
     }
     return null
 }
 
-private fun findAfterSuperCall(method: MutableMethod, methodName: String): Int? {
-    val instructions = method.implementation?.instructions ?: return null
+private fun findAfterSuperCall(method: Method, methodName: String): Int? {
+    val instructions = method.instructionsOrNull ?: return null
     for ((index, instruction) in instructions.withIndex()) {
         if (instruction.opcode != Opcode.INVOKE_SUPER && instruction.opcode != Opcode.INVOKE_SUPER_RANGE) {
             continue
@@ -692,7 +812,7 @@ private fun findAfterSuperCall(method: MutableMethod, methodName: String): Int? 
     return null
 }
 
-private fun parameterRegisters(method: MutableMethod): IntArray {
+private fun parameterRegisters(method: Method): IntArray {
     val implementation = method.implementation ?: return IntArray(0)
     val isStatic = (method.accessFlags and 0x8) != 0
     val widths = mutableListOf<Int>()
@@ -712,16 +832,20 @@ private fun parameterRegisters(method: MutableMethod): IntArray {
 }
 
 private fun BytecodePatchContext.injectViewAttachHook(hookReference: String) {
-    for (classDef in patchableClasses()) {
-        if (!isViewClass(classDef.type)) continue
+    classDefForEach { classDef ->
+        if (!isPatchableClassType(classDef.type)) return@classDefForEach
+        val original = classDef.methods.firstOrNull { method ->
+            method.name == "onAttachedToWindow" &&
+                method.returnType == "V" &&
+                method.parameterTypes.isEmpty() &&
+                method.instructionsOrNull != null
+        } ?: return@classDefForEach
+        if (!isViewClass(classDef.type)) return@classDefForEach
+        val registers = parameterRegisters(original)
+        if (registers.isEmpty()) return@classDefForEach
         val mutableClass = mutableClassDefBy(classDef)
-        for (method in mutableClass.methods) {
-            if (method.name != "onAttachedToWindow" || method.returnType != "V") continue
-            if (method.parameterTypes.isNotEmpty() || method.implementation == null) continue
-            val registers = parameterRegisters(method)
-            if (registers.isEmpty()) continue
-            method.addInstructions(0, staticInvokeText(listOf(registers[0]), hookReference))
-        }
+        val method = mutableClass.mutableMethodFor(original) ?: return@classDefForEach
+        method.addInstructions(0, staticInvokeText(listOf(registers[0]), hookReference))
     }
 }
 
@@ -752,42 +876,43 @@ private fun BytecodePatchContext.isViewClass(type: String): Boolean {
 
 private fun BytecodePatchContext.injectBottomSheetHook() {
     val classDef = classDefByOrNull("Lcom/google/android/material/bottomsheet/BottomSheetBehavior;") ?: return
-    val mutableClass = mutableClassDefBy(classDef)
-    val method = mutableClass.methods.firstOrNull { method ->
-        method.name == "h" &&
-            method.returnType == "Z" &&
-            method.parameterTypes.map { it.toString() } == listOf(
-                "Landroidx/coordinatorlayout/widget/CoordinatorLayout;",
-                VIEW_DESCRIPTOR,
-                "I",
-            ) &&
-            method.implementation != null
+    val params = listOf(
+        "Landroidx/coordinatorlayout/widget/CoordinatorLayout;",
+        VIEW_DESCRIPTOR,
+        "I",
+    )
+    val original = classDef.methods.firstOrNull { method ->
+        methodSignatureMatches(method, "h", "Z", params) &&
+            method.instructionsOrNull != null
     } ?: return
-    val registers = parameterRegisters(method)
+    val registers = parameterRegisters(original)
     if (registers.size < 3) return
+    val mutableClass = mutableClassDefBy(classDef)
+    val method = mutableClass.mutableMethodFor(original) ?: return
     val target = "${SPOTIFY_ROUNDY_CLASS}->afterBottomSheetChild(Ljava/lang/Object;Ljava/lang/Object;${VIEW_DESCRIPTOR})V"
     method.addInstructions(0, staticInvokeText(listOf(registers[0], registers[1], registers[2]), target))
 }
 
 private fun BytecodePatchContext.injectNativeHttpHook() {
     val classDef = classDefByOrNull("Lcom/spotify/core/http/NativeHttpConnection;") ?: return
-    val mutableClass = mutableClassDefBy(classDef)
-    val method = mutableClass.methods.firstOrNull { method ->
-        method.name == "send" &&
-            method.returnType == "V" &&
-            method.parameterTypes.map { it.toString() } == listOf(
-                "Lcom/spotify/core/http/HttpRequest;",
-                "Lcom/spotify/core/http/HttpOptions;",
-            ) &&
-            method.implementation != null
+    val params = listOf(
+        "Lcom/spotify/core/http/HttpRequest;",
+        "Lcom/spotify/core/http/HttpOptions;",
+    )
+    val original = classDef.methods.firstOrNull { method ->
+        methodSignatureMatches(method, "send", "V", params) &&
+            method.instructionsOrNull != null
     } ?: return
-    val alreadyHooked = method.implementation?.instructions?.any { instruction ->
+    val originalInstructions = original.instructionsOrNull ?: return
+    val alreadyHooked = originalInstructions.any { instruction ->
         val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
         reference?.definingClass == SPOTIFY_HTTP_CLASS && reference.name == "processRequest"
-    } == true
+    }
     if (alreadyHooked) return
-    val registers = parameterRegisters(method)
+    val registers = parameterRegisters(original)
     if (registers.size < 3) return
+    val mutableClass = mutableClassDefBy(classDef)
+    val method = mutableClass.mutableMethodFor(original) ?: return
     val target = "${SPOTIFY_HTTP_CLASS}->processRequest(Ljava/lang/Object;Ljava/lang/Object;)Z"
     val snippet = """
         ${staticInvokeText(listOf(registers[1], registers[2]), target)}
