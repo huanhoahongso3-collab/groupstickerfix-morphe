@@ -32,16 +32,17 @@ Source files referenced throughout:
 
 | Area | File |
 | --- | --- |
-| Patch pipeline, 58 callsite wrappers, constructor/view/HTTP hooks, manifest playback permissions | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyPatch.kt` |
+| Patch pipeline, 58 callsite wrappers, constructor/view/HTTP hooks, manifest playback permissions/service/application attributes | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyPatch.kt` |
 | Ravelin / signature / integrity structural patches | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/SpotifyAntiDetectionPatch.kt` |
 | Version lock | `patches/src/main/kotlin/dhp/tpl/groupstickerfix/morphe/Constants.kt` (`COMPATIBILITY_SPOTIFY`) |
-| Runtime bootstrap, lifecycle, WebView auto-login, volume keys | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyRuntime.java` |
+| Runtime bootstrap, activity/system/network/audio/memory lifecycle, WebView auto-login, volume keys | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyRuntime.java` |
+| Media foreground service (`mediaPlayback` notification, process keep-alive) | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyPlaybackService.java` |
 | Monet color hooks | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyMonet.java` |
 | RoundyUI hooks | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyRoundy.java` |
 | Guard wrappers | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyGuards.java` |
 | HTTP AdBlock, Web Playback spoof, logger | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyHttp.java` |
 | Web Player session storage | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyPrefs.java` |
-| WebView login / cookie / device capture | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyWebDialog.java` |
+| WebView login / cookie / device capture, playback-resilience JS/watchdog, configuration-change/host-handoff preservation, renderer probe/recovery | `extensions/spotify/src/main/java/dhp/tpl/groupstickerfix/spotify/SpotifyWebDialog.java` |
 | Cookie persistence bridge injected by extension | `extensions/spotify/src/main/java/app/morphe/extension/spotify/misc/fix/WebApp.java` |
 
 ---
@@ -88,10 +89,20 @@ adb logcat -s RevancedXposed:* SpotifyWebDialog:* AndroidRuntime:E
 | `AdBlock: Sniping Audio Ad -> <url>` | WebView response interception replaced a web audio ad with the silent MP3. |
 | `SpotifyWebDialog: Widevine license rate limited (429 Too Many Requests)` | WebView playback limit diagnostic. |
 | `SpotifyWebDialog: Connect command refused (402 COMMAND_FAILED)` | WebView connect/playback command failure diagnostic. |
-| `SpotifyWebDialog: Acquired playback wake lock` / `Acquired playback Wi-Fi lock` | Background playback locks are held while the hidden WebView is alive. |
+| `SpotifyWebDialog: Acquired playback wake lock` / `Acquired playback Wi-Fi lock` | Background playback locks are held/reacquired while the hidden WebView is alive (re-acquired every 10 keepalive ticks). |
 | `SpotifyWebDialog: Wake lock unavailable` / `Wi-Fi lock unavailable` | Lock permission/service unavailable; check manifest resource patch and logcat exception detail. |
-| `SpotifyWebDialog: Renderer lost, rebuilding WebView` | Android killed the WebView renderer; the dialog is torn down and recreated after 1 second, restoring saved cookies and device ID. |
-| `SpotifyWebDialog: Recreating WebView after renderer loss` | The scheduled renderer rebuild ran. |
+| `SpotifyWebDialog: Foreground playback service unavailable` / `Failed to enter foreground` / `Failed to stop foreground playback service` | `SpotifyPlaybackService` could not start, enter foreground (`mediaPlayback`), or stop; check manifest permissions/service declaration and Android background-start restrictions. |
+| `SpotifyWebDialog: Reasserting playback (<reason>)` | Lifecycle/system event re-applied service, locks, `onResume`/`resumeTimers`, focus, spoof/resilience/watchdog JS, and hide CSS. Reason examples: `host resumed`, `screen on`, `screen off`, `user present`, `configuration changed`, `power save mode changed`, `airplane mode changed`, `network available`, `network lost`, `audio output added`, `audio output removed`, `memory pressure (...)`, `renderer responsive`. |
+| `SpotifyWebDialog: Preserving WebView across configuration change` | Old Activity is recreating (rotation/theme/etc.); the live WebView is detached from the old dialog and kept alive instead of destroyed/reloaded. |
+| `SpotifyWebDialog: Migrating WebView playback to resumed Activity` / `Reattaching preserved WebView (...)` | Host Activity handoff detached the live WebView from the destroyed Activity and re-parented it into a fresh 1×1 dialog for the resumed Activity. |
+| `SpotifyWebDialog: WebView detached, waiting for next Activity` / `WebView transfer timed out, stopping playback` | Transfer waiting for a new Activity; if none attaches within 15 seconds, playback stops cleanly and the WebView is destroyed. |
+| `SpotifyWebDialog: Creating WebView (...)` / `dhpOS: Resuming WebView URL ...` | A new WebView was built (initial start or renderer recovery); on renderer recovery the last `https://` URL is resumed instead of always reloading the root. |
+| `SpotifyWebDialog: Renderer lost (<reason>), rebuilding WebView` | Android killed/crashed the WebView renderer (`gone`/`crash`) or a bounded probe timed out (`unresponsive`); the dialog is torn down with locks/service preserved and rebuilt after backoff. |
+| `SpotifyWebDialog: Renderer unresponsive, probing before recovery` / `Renderer responded (...)` / `Renderer probe timed out, scheduling recovery` | API 29+ unresponsive callback ran a 1.5-second JavaScript probe; a response avoids destroying a transiently busy renderer, a timeout schedules recovery. |
+| `SpotifyWebDialog: Recreating WebView after renderer loss` | The scheduled renderer rebuild ran (750 ms initial, capped 4 s backoff for repeated losses within 30 s); cookies/device ID are restored and the last URL is resumed. |
+| `SpotifyWebDialog: Main frame load error <code>: <desc>` | Main-frame load failed; `mainFrameFailed` is set and the next network-available callback reloads the page if the main frame had failed. |
+| `SpotifyWebDialog: No WebView after grace period, stopping playback` | No WebView attached within 30 seconds after a background-preserving teardown (renderer rebuild/config/host handoff); locks are released and the foreground service stops. |
+| `SpotifyWebDialog: Render process client unavailable: ...` | API 29+ renderer responsiveness client could not be installed; WebView still works with crash/`onRenderProcessGone` recovery only. |
 
 If **none** of the expected `RevancedXposed` logs appear at all, suspect the
 bootstrap before any feature hook.
@@ -108,8 +119,11 @@ bootstrap before any feature hook.
 | Web Player selected but headers or device ID not spoofed | HTTP hook + missing captured `web_device_id` + field/header format changes. |
 | Login WebView never opens automatically | MainActivity class check, Web Player patch enable flag injection, lifecycle bootstrap. |
 | Web login does not capture device ID / cookies | `sp_dc` cookie domain/name, `/hobs_` URL interception, MainActivity auto-show. |
-| Web Player audio cuts out for seconds after leaving app, opening song picker, or switching songs | WebView background resilience: lifecycle background/foreground hooks, wake/Wi-Fi locks, `onResume`/`resumeTimers` keepalive, visibility spoofing, media element tracking/watchdog, and `opacity:0` hide CSS. Verify `SpotifyWebDialog` logs for lock acquisition/renderer loss. |
-| Web Player audio randomly mutes while UI still shows Pause | Media watchdog (`resilienceJs`/`watchdogJs`) should restore `muted=false` and `volume=1` on tracked/queried media elements; check page still exposes `[data-testid="control-button-playpause"]` or `navigator.mediaSession.playbackState` so `shouldPlay` can be detected. |
+| Web Player audio cuts out for seconds after leaving app, opening song picker, switching songs, or during long sessions | WebView background resilience: foreground `mediaPlayback` service, lifecycle/system/network/audio/memory hooks, wake/Wi-Fi locks, 1-second `onResume`/`resumeTimers`/watchdog keepalive, `ResilientWebView`, visibility/blur/freeze/pagehide spoofing, in-page heartbeat, media element tracking/recovery, and `opacity:0` hide CSS. Verify `SpotifyWebDialog` logs for service start, lock acquisition, `Reasserting playback (...)`, transfer, and renderer loss. |
+| Web Player audio randomly mutes while UI still shows Pause | Media watchdog (`resilienceJs`/`watchdogJs`) runs every 1 second (plus a 2-second in-page heartbeat) and restores `muted=false`/`volume=1` on tracked/queried media elements; check page still exposes `[data-testid="control-button-playpause"]` or `navigator.mediaSession.playbackState` so `shouldPlay` can be detected. Stream `error` events trigger a throttled (5 s) `load()` + `play()` retry. |
+| Web Player restarts/reloads or drops audio on rotation/config change or when another Activity opens | Configuration-change/host-handoff path should detach and reattach the live WebView (`Preserving WebView across configuration change` / `Migrating WebView playback to resumed Activity` / `Reattaching preserved WebView`). If no new Activity resumes within 15 s it stops (`WebView transfer timed out, stopping playback`). |
+| Playback notification never appears or service start spam | Check manifest permissions (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`), `<service ... foregroundServiceType="mediaPlayback" />`, and logs `Foreground playback service unavailable` / `Failed to enter foreground`; allow notifications for Spotify on Android 13+. |
+| Renderer supposedly lost on a busy page without a real crash | Probe should log `Renderer unresponsive, probing before recovery` then `Renderer responded (...)` and keep the WebView; only `Renderer probe timed out, scheduling recovery` rebuilds it. |
 | Monet selected but colors stay Spotify green / no recolor logs | Wrapper callsites not matching, constructor pairs not rewritten, or attach hook not firing. |
 | Some icons/tints stay untinted while backgrounds recolor | `PorterDuffColorFilter` constructor pair, or missing wrapper for an API not in the current 58-entry map (e.g. `Drawable.setTint`). |
 | RoundyUI selected but cards/images/sheets stay square | Roundy wrapper callsites, card constructor hook, `EncoreCard` class move, `onAttachedToWindow` hook, `BottomSheetBehavior` signature. |
@@ -648,31 +662,73 @@ File: `SpotifyRuntime.java`.
 
 - `SpotifyRuntime.init()` registers `Application.ActivityLifecycleCallbacks` on
   the Application (only if `context instanceof Application`, or
-  `getApplicationContext()` resolves to one) and initializes Monet palette
-  colors.
+  `getApplicationContext()` resolves to one), initializes Monet palette colors,
+  and registers one-time system hooks via `registerSystemHooks(context)`.
+- System hooks registered once per process:
+  - Broadcast receiver for `ACTION_SCREEN_ON`, `ACTION_SCREEN_OFF`,
+    `ACTION_USER_PRESENT`, `ACTION_CONFIGURATION_CHANGED`,
+    `ACTION_POWER_SAVE_MODE_CHANGED`, and `ACTION_AIRPLANE_MODE_CHANGED`
+    (uses `Context.RECEIVER_NOT_EXPORTED` on API 33+) calling
+    `SpotifyWebDialog.onSystemStateChanged(reason)`.
+  - Default network callback (`onAvailable`/`onLost`) calling
+    `SpotifyWebDialog.onNetworkStateChanged(true/false)`.
+  - `AudioDeviceCallback` (`onAudioDevicesAdded`/`Removed`) calling
+    `onSystemStateChanged("audio output added/removed")`.
+  - `ComponentCallbacks2` (`onConfigurationChanged`, `onLowMemory`,
+    `onTrimMemory`) calling `onSystemStateChanged("configuration changed")`
+    and `SpotifyWebDialog.onMemoryPressure(...)`; memory pressure flushes
+    cookies, reasserts playback for low/complete signals, and otherwise only
+    evaluates the media watchdog.
+  - Missing permission/API failures are caught and logged as
+    `SpotifyRuntime: System broadcast receiver unavailable`,
+    `Network callback unavailable`, `Audio device callback unavailable`, or
+    `Component callbacks unavailable`, so one OEM restriction does not disable
+    the rest of the runtime.
 - The Web Player patch injects `SpotifyRuntime.enableWebPlayer()` into the
-  Application bootstrap. This flag enables the WebView auto-launch and the
-  volume-key `Window.Callback` proxy; it is compile-time selected, not a user
-  preference.
+  Application bootstrap. This flag enables the WebView auto-launch, playback
+  hooks, and the volume-key `Window.Callback` proxy; it is compile-time
+  selected, not a user preference.
 - On `onActivityCreated/Started/Resumed`, when Web Player is enabled, it installs
   a dynamic `Window.Callback` proxy wrapping `dispatchKeyEvent(KeyEvent)` for
-  volume keys. On resume it logs `SpotifyRuntime: Activity ready: ...`,
-  re-asserts the hidden WebView's timers/visibility/media watchdog via
-  `SpotifyWebDialog.onHostForeground()`, and auto-shows the WebView dialog
-  immediately when the activity class name contains `MainActivity`.
-- On `onActivityPaused`/`onActivityStopped` it calls
-  `SpotifyWebDialog.onHostBackground()`: the playback wake lock and Wi-Fi lock
-  stay held, `WebView.onResume()`/`resumeTimers()` are called, and the
-  visibility spoof and watchdog are injected again. This prevents Android from
-  pausing/throttling the hidden WebView while switching apps or opening the song
-  picker Activity.
-- On activity destruction it unwraps the callback and destroys the WebView
-  dialog only if owned by that activity (releasing locks and cancelling any
-  pending renderer rebuild). Another Activity (for example the song picker)
-  starting/stopping does not destroy the MainActivity-owned WebView.
-- The shared runtime resource patch also declares `WAKE_LOCK`,
-  `ACCESS_WIFI_STATE`, and `CHANGE_WIFI_STATE` in `AndroidManifest.xml` so the
-  playback locks are permitted on repackaged APKs.
+  volume keys. On resume it records the foreground Activity in
+  `foregroundActivityRef`, logs `SpotifyRuntime: Activity ready: ...`, and calls
+  `SpotifyWebDialog.onHostResumed(activity)`. That method either reattaches a
+  preserved/transferred WebView to the resumed Activity, recreates a lost
+  WebView if playback had started or the Activity is `MainActivity`, or
+  reasserts playback with `Reasserting playback (host resumed)`.
+- On `onActivityPaused`/`onActivityStopped` it clears the foreground reference
+  for the paused Activity and calls `SpotifyWebDialog.onHostBackground()`:
+  cookies are flushed, locks/service stay held, `WebView.onResume()`/
+  `resumeTimers()` are called, and visibility spoof/watchdog are re-injected.
+  This prevents Android from pausing/throttling the hidden WebView while
+  switching apps or opening the song picker Activity.
+- On `onActivityDestroyed` it unwraps the callback and calls
+  `SpotifyWebDialog.onHostDestroyed(activity, foreground)`:
+  - `activity.isChangingConfigurations()` -> logs `Preserving WebView across
+    configuration change`, detaches the live WebView from the old dialog window
+    without destroying it, and waits up to 15 seconds for the recreated Activity
+    to resume and reattach it (`Reattaching preserved WebView (...)`).
+  - Another usable foreground Activity exists -> logs `Migrating WebView
+    playback to resumed Activity`, detaches and immediately re-parents the live
+    WebView into a fresh 1x1 Dialog owned by that Activity.
+  - No next Activity -> stops cleanly, releasing wake/Wi-Fi locks and stopping
+    `SpotifyPlaybackService`, destroying the WebView. Another Activity (for
+    example the song picker) starting/stopping does not destroy the
+    MainActivity-owned WebView unless ownership actually transfers.
+- `SpotifyPlaybackService` is started as a `mediaPlayback` foreground service
+  with a low-importance ongoing notification (`Web Player playback` channel,
+  title `Spotify Web Player`, text `Background playback active`, tap launches
+  the app). It returns `START_NOT_STICKY`, and start/stop failures are caught
+  and logged. It keeps the process alive on Android 12+ so the hidden WebView
+  is not frozen/cached while audio continues.
+- The shared runtime resource patch declares `WAKE_LOCK`,
+  `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`,
+  `FOREGROUND_SERVICE`, and `FOREGROUND_SERVICE_MEDIA_PLAYBACK` in
+  `AndroidManifest.xml`, inserts the non-exported
+  `dhp.tpl.groupstickerfix.spotify.SpotifyPlaybackService` service with
+  `android:foregroundServiceType="mediaPlayback"` when `<application>` exists,
+  and sets `android:largeHeap="true"` and `android:hardwareAccelerated="true"`
+  on `<application>`.
 
 Symptoms and diagnosis:
 
@@ -681,6 +737,10 @@ Symptoms and diagnosis:
 | No `SpotifyRuntime: Activity ready` log | Bootstrap failed (section 3) or Application not available for lifecycle registration. |
 | Web Player auto-dialog never opens | Check Activity class still contains `MainActivity`, verify the Web Player patch was selected (it injects `enableWebPlayer()`), and check lifecycle bootstrap. |
 | Volume keys don't control `STREAM_MUSIC` while Web Playback enabled | Check Web Player patch selected/enable flag, proxy installed, and key events reaching the Window.Callback. The proxy intercepts `ACTION_DOWN` volume up/down only when Web Player is enabled. |
+| Playback stops when screen turns off / app switches | Check `Reasserting playback (screen on/off)` logs and system hook registration warnings; confirm battery optimization/background limits are disabled. |
+| Playback dies on rotation or opening another Activity | Check `Preserving WebView across configuration change`, `Migrating WebView playback to resumed Activity`, `Reattaching preserved WebView`, `WebView detached, waiting for next Activity`, and `WebView transfer timed out, stopping playback` log sequence. If transfer times out, verify the new Activity reaches onResume within 15 seconds. |
+| Audio mutes or app process is frozen in background | Check `Foreground playback service unavailable` / `Failed to enter foreground`; verify manifest `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `<service ... foregroundServiceType="mediaPlayback" />`, and Android 13+ notification permission. |
+| Renderer probe/rebuild loop | `Renderer unresponsive, probing before recovery` followed by `Renderer responded (...)` means no rebuild; `Renderer probe timed out, scheduling recovery` -> `Renderer lost (...), rebuilding WebView` -> `Recreating WebView after renderer loss` with increasing delay means repeated renderer kills/crashes; inspect memory pressure and OEM WebView limits. |
 
 Resource-ID/smali rediscovery:
 
@@ -722,17 +782,20 @@ Key behaviors and symptoms:
 
 | Behavior | Strings/routes used | Symptom if Spotify/web changes |
 | --- | --- | --- |
-| Create a 1×1 WebView dialog (debugging enabled, JS/dom storage/cookies/desktop UA, JS bridge `androidBridge`, `RENDERER_PRIORITY_IMPORTANT`, `setOffscreenPreRaster(true)`); it switches fullscreen for `accounts.spotify.com`/login URLs and back to 1×1 on `open.spotify.com` | `new WebView(activity)`, `setRendererPriorityPolicy`, `setOffscreenPreRaster`, `toggleLayout(true/false)` | Dialog appears at wrong size or not at all; inspect `create()`, `toggleLayout`, and lifecycle auto-show condition. Renderer may be waived/killed in background if priority/offscreen pre-raster is unavailable. |
-| Restore saved cookies or load login/open.spotify.com | Cookie string stored under `web_cookies`; URLs `https://open.spotify.com`, `https://accounts.spotify.com/login?continue=...` | Log `dhpOS: No saved cookies...` vs `Restored cookies...` tells path. If login page changes URL/markers, update `LOGIN_URL`, `OPEN_SPOTIFY`, UA rules. |
-| Capture Spotify cookies | `CookieManager.getCookie` for `https://open.spotify.com`, `https://accounts.spotify.com`, `https://spotify.com`; requires non-empty `sp_dc` | No `Found sp_dc cookie` log and cookies not saved; inspect whether cookie name/domain changed, update capture URLs/name. |
+| Create a 1×1 `ResilientWebView` dialog (debugging enabled, app-context WebView, JS/dom storage/cookies/desktop UA, JS bridge `androidBridge`, `RENDERER_PRIORITY_IMPORTANT`, `setOffscreenPreRaster(true)`, API 29+ renderer process client); switches fullscreen for `accounts.spotify.com`/login URLs and back to 1×1 on `open.spotify.com` | `new ResilientWebView(appContext)`, `setRendererPriorityPolicy`, `setOffscreenPreRaster`, `Api29.configureRenderProcessClient`, `showDialog`, `toggleLayout(true/false)` | Dialog appears at wrong size or not at all; inspect `showDialog()`, `toggleLayout`, and lifecycle auto-show condition. `ResilientWebView` forces `onWindowVisibilityChanged`, `onVisibilityChanged`, and `onWindowFocusChanged` to visible/focused values. Renderer may be waived/killed in background if priority/offscreen pre-raster is unavailable. |
+| Restore saved cookies or load login/open.spotify.com | Cookie string stored under `web_cookies`; URLs `https://open.spotify.com`, `https://accounts.spotify.com/login?continue=...` | Log `dhpOS: No saved cookies...` vs `Restored cookies...` tells path. If login page changes URL/markers, update `LOGIN_URL`, `OPEN_SPOTIFY`, UA rules. On renderer recovery log `dhpOS: Resuming WebView URL ...` shows last-URL resume; `lastUrl` must start with `https://`. |
+| Capture Spotify cookies | `CookieManager.getCookie` for `https://open.spotify.com`, `https://accounts.spotify.com`, `https://spotify.com`; requires non-empty `sp_dc` | No `Found sp_dc cookie` log and cookies not saved; inspect whether cookie name/domain changed, update capture URLs/name. Cookies are also flushed on page finish, background, memory pressure, detach, and destroy. |
 | Intercept device ID | URL check `url.contains("/connect-state/v1/devices/hobs_")`; `handleDeviceCapture` looks for marker `/hobs_`, extracts ID, saves `web_device_id`, logs `Captured Device ID` and `Web Player Ready` | Web Player selected but no Web device ID: inspect logged network URLs/traffic; update URL marker/path. Existing `onIdFound` JS bridge can also save an ID if JS calls it. |
 | Capture Bearer token | Request header `Authorization: Bearer ...` on intercepted device URL | `Captured Token from Java header` absent; token is logged only (not persisted). |
-| Inject session/desktop JS and hide page | JS hooks `__morpheSessionHooked`, selector `[data-testid="control-button-playpause"]`, `spoofJs`, `injectHideCss` (`opacity:0` / `pointer-events:none`, not `display:none`, with duplicate style guard) | WebView becomes visible/ugly or playback test logs `[W]play:nf`; update JS selectors/CSS in `SpotifyWebDialog.java`. `display:none` can make Chromium suspend media pipelines, so keep opacity hiding. |
-| Keep WebView media alive in background / across song changes | `resilienceJs()` spoofs `document.hidden=false`, `visibilityState='visible'`, `hasFocus()=true`, suppresses `visibilitychange`, tracks `Audio`/`createElement`/`play` media elements, hooks media `volume` setter and `navigator.mediaSession.playbackState`, attaches media event listeners; `watchdogJs()` checks play/pause label or MediaSession state, unmutes/restores volume, and calls `play()` after 2 stalled ticks (~3s at 1.5s cadence) | Audio cuts out, stays muted, or doesn't resume after app/song switch; inspect page selector/label localization or MediaSession state, and verify `resilienceJs`/`watchdogJs` are injected on page start/finish and foreground/background. |
-| Recover killed renderer | `WebViewClient.onRenderProcessGone` logs `Renderer lost, rebuilding WebView`, destroys the dead dialog, and recreates it after 1 second if the owner Activity is alive | WebView disappears after renderer kill; check logcat and `rendererRebuildScheduled`/`RENDERER_REBUILD` handling in `SpotifyWebDialog.java`. |
+| Inject session/desktop JS and hide page | JS hooks `__morpheSessionHooked`, selector `[data-testid="control-button-playpause"]`, `spoofJs`, `injectHideCss` (`opacity:0` / `pointer-events:none`, not `display:none`, with duplicate style guard `__morphe_hide_css` and `__morphe_hide_dialog_css`) | WebView becomes visible/ugly or playback test logs `[W]play:nf`; update JS selectors/CSS in `SpotifyWebDialog.java`. `display:none` can make Chromium suspend media pipelines, so keep opacity hiding. |
+| Keep WebView media alive in background / across song changes / long sessions | `resilienceJs()` defines `setVis()` and exposes `window.__morpheReapplyVisibility`, spoofs `document.hidden=false`, `visibilityState='visible'`, `hasFocus()=true`, suppresses `visibilitychange`/`webkitvisibilitychange` and on `open.spotify.com` suppresses `blur`/`freeze`/`pagehide`/`beforeunload` (the latter two only while `__morpheShouldPlay()` is true), starts a 2-second in-page heartbeat (reapply visibility + watchdog), tracks `Audio`/`createElement`/`play`/queried media elements, adds `error` listener/throttled (5 s) `load()` + `play()` recovery, hooks media `volume`/`muted` setters and `navigator.mediaSession.playbackState`, attaches media event listeners; `watchdogJs()` runs every keepalive tick, re-applies visibility, checks play/pause label or MediaSession state, unmutes/restores volume, calls `play()` after 2 stalled ticks and after 4 non-progress ticks (~4 s), and recovers media with `error` state | Audio cuts out, stays muted, or doesn't resume after app/song switch; inspect page selector/label localization or MediaSession state, and verify `resilienceJs`/`watchdogJs` are injected on page start/finish, foreground/background, and every 5th keepalive tick. |
+| Recover unresponsive/killed renderer | API 29+ `onRenderProcessUnresponsive` logs `Renderer unresponsive, probing before recovery` and runs a 1.5-second `evaluateJavascript` probe; `onRenderProcessResponsive` or JS callback logs `Renderer responded (...)` and avoids rebuild. `onRenderProcessGone` logs `Renderer lost (...), rebuilding WebView`, destroys the dead dialog with locks/service preserved, and schedules rebuild after 750 ms (capped 4 s backoff for repeated losses within 30 s), logging `Recreating WebView after renderer loss` and resuming the last `https://` URL | WebView disappears after renderer kill or rebuild loops constantly; check logcat and `probeRenderer`, `onRendererProbeResult`, `RENDERER_PROBE_TIMEOUT`, `handleRendererGone`, `rendererRebuildScheduled`, `RENDERER_REBUILD` handling in `SpotifyWebDialog.java`. |
+| Preserve WebView across configuration change / host handoff | On Activity destroy with `isChangingConfigurations()` logs `Preserving WebView across configuration change`; when another usable Activity exists logs `Migrating WebView playback to resumed Activity`. Live WebView is detached from the old dialog (not destroyed) via `transferWebView`, held up to 15 seconds (`WebView detached, waiting for next Activity` / `WebView transfer timed out, stopping playback`), and reattached by `attachExisting` (`Reattaching preserved WebView (...)`) into a fresh 1×1 Dialog for the new Activity | Playback restarts/reloads on rotation or when another Activity takes over; inspect `transferWebView`, `attachExisting`, `onHostDestroyed`, `onHostResumed`, `TRANSFER_TIMEOUT`, `ownerActivity`, and `dialog` state. |
+| Reassert playback after system/network/audio/memory changes | `SpotifyRuntime` calls `SpotifyWebDialog.onSystemStateChanged(reason)` (screen on/off, user present, configuration changed, power save mode changed, airplane mode changed, audio output added/removed), `onNetworkStateChanged(available)` (reassert, dispatch JS `online` event, reload if `mainFrameFailed` and `lastUrl` non-empty), and `onMemoryPressure(reason)` (flush cookies, low/complete -> reassert); logs `Reasserting playback (<reason>)`; main-frame errors log `Main frame load error <code>: <desc>` | Playback doesn't recover after screen/network/audio changes; inspect system hook registration warnings in `SpotifyRuntime` and `onSystemStateChanged`/`onNetworkStateChanged`/`onMemoryPressure` in `SpotifyWebDialog.java`. |
+| Foreground playback service | `SpotifyPlaybackService.start()` from `showDialog`/`reassertPlayback`/keepalive; `mediaPlayback` foreground service with low-importance channel `groupstickerfix_web_playback`, ongoing notification `Spotify Web Player` / `Background playback active`; stopped on `destroyNow(false)` and after 30 s idle grace when no WebView is attached (`No WebView after grace period, stopping playback`) | Playback dies when app backgrounded on Android 12+; check manifest `FOREGROUND_SERVICE`/`FOREGROUND_SERVICE_MEDIA_PLAYBACK`/`<service>` and logs `Foreground playback service unavailable`/`Failed to enter foreground`/`Failed to stop foreground playback service`. |
 | Block Web ads/telemetry/assets | `AUDIO_AD_PREFIXES` (`adstudio`, `/ads/`, `/mp3-ad/`), `TELEMETRY_MARKERS`, `EVENT_PATHS`, `BLOCKED_ASSET_EXTENSIONS`, CSS hide | Web audio ads play or telemetry loads; logs `AdBlock: Sniping Audio Ad -> <url>` confirm audio path. Add new markers in Java. |
 | Widevine/connect diagnostics | HTTP 429 on URL containing `widevine-license`; HTTP 402 on URL containing `player/command` | Logs show rate-limit/command refusal; adjust if endpoints change. |
-| Keepalive | Every 1.5 seconds calls `WebView.onResume()`, `resumeTimers()`, and evaluates the media watchdog while the dialog exists; holds `PARTIAL_WAKE_LOCK` and `WIFI_MODE_FULL_HIGH_PERF` Wi-Fi lock for the dialog lifetime | Web playback stops/idles or gets throttled if keepalive/locks are removed; not a smali hook. Lock logs appear once when acquired and are released on dialog teardown. |
+| Keepalive | Every 1 second calls `WebView.onResume()`, `resumeTimers()`, and evaluates the media watchdog; every 5th tick re-injects `spoofJs`/`resilienceJs` and hide CSS on Spotify pages; every 10th tick re-acquires `PARTIAL_WAKE_LOCK` and `WIFI_MODE_FULL_HIGH_PERF` Wi-Fi lock; foreground service stays running for the WebView lifetime | Web playback stops/idles or gets throttled if keepalive/locks/service are removed; not a smali hook. Lock logs appear when acquired (and reacquired only if released), and are released on clean teardown or 30 s after a background-preserving teardown with no WebView. |
 
 WebView logcat smoke sequence (fresh login, then next launch):
 
@@ -749,6 +812,22 @@ Web Player Ready
 SpotifyWebDialog: Acquired playback wake lock
 SpotifyWebDialog: Acquired playback Wi-Fi lock
 dhpOS: Restored cookies, loading open.spotify.com...
+SpotifyRuntime: Activity ready: MainActivity (pkg=com.spotify.music)
+SpotifyWebDialog: Reasserting playback (host resumed)
+
+# Rotation / Activity handoff (no reload):
+SpotifyWebDialog: Preserving WebView across configuration change
+SpotifyWebDialog: Reattaching preserved WebView (host resumed)
+SpotifyWebDialog: Reasserting playback (host resumed)
+
+# Renderer unresponsive but still alive:
+SpotifyWebDialog: Renderer unresponsive, probing before recovery
+SpotifyWebDialog: Renderer responded (javascript probe)
+
+# Renderer truly dead/crashed:
+SpotifyWebDialog: Renderer lost (crash), rebuilding WebView
+SpotifyWebDialog: Recreating WebView after renderer loss
+dhpOS: Resuming WebView URL https://open.spotify.com/...
 ```
 
 If `Found sp_dc` appears but device ID is never captured, the login/cookie part
@@ -796,8 +875,14 @@ symptom:
 ## 10. Version-port checklist
 
 1. Decode the new APK with `apktool` into a fresh temp directory. Keep the
-   Spotify manifest resource patch that adds `WAKE_LOCK`, `ACCESS_WIFI_STATE`,
-   and `CHANGE_WIFI_STATE` if the new manifest does not already declare them.
+   Spotify manifest resource patch that adds `WAKE_LOCK`, `ACCESS_NETWORK_STATE`,
+   `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`, `FOREGROUND_SERVICE`, and
+   `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, inserts the `SpotifyPlaybackService`
+   `<service android:name="dhp.tpl.groupstickerfix.spotify.SpotifyPlaybackService"
+   android:exported="false" android:foregroundServiceType="mediaPlayback" />`
+   under `<application>`, and sets `android:largeHeap="true"` /
+   `android:hardwareAccelerated="true"` if the new manifest does not already
+   declare them.
 2. Use the symptom table above to identify which groups changed.
 3. Re-find every failing key with the grep/`new-instance`/hierarchy recipes and
    update constants/keys in `SpotifyPatch.kt` and structural fingerprints in

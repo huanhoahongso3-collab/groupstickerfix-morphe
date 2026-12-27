@@ -2,9 +2,21 @@ package dhp.tpl.groupstickerfix.spotify;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.BroadcastReceiver;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.res.Configuration;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.Window;
@@ -25,6 +37,9 @@ public final class SpotifyRuntime {
     private static volatile Context appContext;
     private static volatile boolean webPlayerEnabled;
     private static volatile boolean lifecycleRegistered;
+    private static volatile boolean systemHooksRegistered;
+    private static volatile WeakReference<Activity> foregroundActivityRef =
+            new WeakReference<>(null);
 
     private SpotifyRuntime() {}
 
@@ -52,6 +67,9 @@ public final class SpotifyRuntime {
                 }
             }
         }
+        Context hooksContext = appContext != null ? appContext : application;
+        if (hooksContext == null && context instanceof Application) hooksContext = context;
+        if (hooksContext != null) registerSystemHooks(hooksContext);
     }
 
     /** Called from the Web Player patch bootstrap so the feature is active whenever selected. */
@@ -61,6 +79,12 @@ public final class SpotifyRuntime {
 
     public static boolean isWebPlayerEnabled() {
         return webPlayerEnabled;
+    }
+
+    public static Activity getForegroundActivity() {
+        Activity activity = foregroundActivityRef.get();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return null;
+        return activity;
     }
 
     public static Context getContext() {
@@ -99,27 +123,23 @@ public final class SpotifyRuntime {
                 @Override
                 public void onActivityResumed(final Activity activity) {
                     ensureWindowCallback(activity);
-                    Log.i(TAG, "SpotifyRuntime: Activity ready: "
-                            + activity.getClass().getSimpleName()
-                            + " (pkg=" + activity.getPackageName() + ")");
-                    if (webPlayerEnabled) {
-                        SpotifyWebDialog.onHostForeground();
+                    if (activity != null) {
+                        foregroundActivityRef = new WeakReference<>(activity);
                     }
-                    if (webPlayerEnabled
-                            && activity.getClass().getName().contains("MainActivity")) {
-                        activity.runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (!activity.isFinishing() && !activity.isDestroyed()) {
-                                    SpotifyWebDialog.show(activity);
-                                }
-                            }
-                        });
+                    Log.i(TAG, "SpotifyRuntime: Activity ready: "
+                            + (activity != null ? activity.getClass().getSimpleName() : "null")
+                            + " (pkg=" + (activity != null ? activity.getPackageName() : "") + ")");
+                    if (webPlayerEnabled && activity != null) {
+                        SpotifyWebDialog.onHostResumed(activity);
                     }
                 }
 
                 @Override
                 public void onActivityPaused(Activity activity) {
+                    WeakReference<Activity> ref = foregroundActivityRef;
+                    if (ref != null && ref.get() == activity) {
+                        foregroundActivityRef = new WeakReference<>(null);
+                    }
                     if (webPlayerEnabled) {
                         SpotifyWebDialog.onHostBackground();
                     }
@@ -138,9 +158,129 @@ public final class SpotifyRuntime {
                 @Override
                 public void onActivityDestroyed(Activity activity) {
                     unwrapWindowCallback(activity);
-                    SpotifyWebDialog.destroyIfOwnedBy(activity);
+                    Activity foreground = getForegroundActivity();
+                    if (foreground == activity) foreground = null;
+                    if (webPlayerEnabled) {
+                        SpotifyWebDialog.onHostDestroyed(activity, foreground);
+                    }
                 }
             };
+
+    private static final BroadcastReceiver SYSTEM_BROADCAST_RECEIVER =
+            new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (!webPlayerEnabled || intent == null || intent.getAction() == null) return;
+                    String action = intent.getAction();
+                    String reason;
+                    if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                        reason = "screen off";
+                    } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                        reason = "screen on";
+                    } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+                        reason = "user present";
+                    } else if (Intent.ACTION_CONFIGURATION_CHANGED.equals(action)) {
+                        reason = "configuration changed";
+                    } else if (Intent.ACTION_POWER_SAVE_MODE_CHANGED.equals(action)) {
+                        reason = "power save mode changed";
+                    } else if (Intent.ACTION_AIRPLANE_MODE_CHANGED.equals(action)) {
+                        reason = "airplane mode changed";
+                    } else {
+                        return;
+                    }
+                    SpotifyWebDialog.onSystemStateChanged(reason);
+                }
+            };
+
+    /** Registers system hooks so playback is re-asserted after app/system state changes. */
+    private static void registerSystemHooks(final Context context) {
+        synchronized (LOCK) {
+            if (systemHooksRegistered) return;
+            systemHooksRegistered = true;
+        }
+        try {
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_USER_PRESENT);
+            filter.addAction(Intent.ACTION_CONFIGURATION_CHANGED);
+            filter.addAction(Intent.ACTION_POWER_SAVE_MODE_CHANGED);
+            filter.addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED);
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(
+                        SYSTEM_BROADCAST_RECEIVER, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                context.registerReceiver(SYSTEM_BROADCAST_RECEIVER, filter);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "SpotifyRuntime: System broadcast receiver unavailable", t);
+        }
+        try {
+            ConnectivityManager manager =
+                    (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (manager != null) {
+                manager.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                    @Override
+                    public void onAvailable(Network network) {
+                        if (webPlayerEnabled) SpotifyWebDialog.onNetworkStateChanged(true);
+                    }
+
+                    @Override
+                    public void onLost(Network network) {
+                        if (webPlayerEnabled) SpotifyWebDialog.onNetworkStateChanged(false);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "SpotifyRuntime: Network callback unavailable", t);
+        }
+        try {
+            AudioManager audio = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (audio != null) {
+                audio.registerAudioDeviceCallback(new AudioDeviceCallback() {
+                    @Override
+                    public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                        if (webPlayerEnabled) {
+                            SpotifyWebDialog.onSystemStateChanged("audio output added");
+                        }
+                    }
+
+                    @Override
+                    public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                        if (webPlayerEnabled) {
+                            SpotifyWebDialog.onSystemStateChanged("audio output removed");
+                        }
+                    }
+                }, new Handler(Looper.getMainLooper()));
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "SpotifyRuntime: Audio device callback unavailable", t);
+        }
+        try {
+            context.registerComponentCallbacks(new ComponentCallbacks2() {
+                @Override
+                public void onConfigurationChanged(Configuration newConfig) {
+                    if (webPlayerEnabled) {
+                        SpotifyWebDialog.onSystemStateChanged("configuration changed");
+                    }
+                }
+
+                @Override
+                public void onLowMemory() {
+                    if (webPlayerEnabled) SpotifyWebDialog.onMemoryPressure("low");
+                }
+
+                @Override
+                public void onTrimMemory(int level) {
+                    if (webPlayerEnabled) {
+                        SpotifyWebDialog.onMemoryPressure("trim " + level);
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "SpotifyRuntime: Component callbacks unavailable", t);
+        }
+    }
 
     private static void ensureWindowCallback(Activity activity) {
         if (webPlayerEnabled) {

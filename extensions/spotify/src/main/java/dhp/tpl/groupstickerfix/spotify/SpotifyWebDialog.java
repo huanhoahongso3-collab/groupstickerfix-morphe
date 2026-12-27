@@ -32,11 +32,14 @@ import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.WebViewRenderProcess;
+import android.webkit.WebViewRenderProcessClient;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 
@@ -80,13 +83,25 @@ public final class SpotifyWebDialog {
             "png", "jpg", "jpeg", "webp", "gif", "svg", "ico", "woff", "woff2", "ttf", "eot"
     ));
 
-    private static final long KEEPALIVE_INTERVAL_MS = 1500L;
+    private static final long KEEPALIVE_INTERVAL_MS = 1000L;
+    private static final long IDLE_RELEASE_DELAY_MS = 30000L;
+    private static final long TRANSFER_TIMEOUT_MS = 15000L;
+    private static final long RENDERER_LOSS_WINDOW_MS = 30000L;
+    private static final long RENDERER_PROBE_TIMEOUT_MS = 1500L;
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static int keepaliveTicks;
     private static final Runnable KEEPALIVE = new Runnable() {
         @Override
         public void run() {
             WebView view = webView;
             if (view != null) {
+                keepaliveTicks++;
+                Context context = view.getContext();
+                Context app = context.getApplicationContext();
+                Context lockContext = app != null ? app : context;
+                if (keepaliveTicks % 10 == 0) {
+                    acquirePlaybackLocks(lockContext);
+                }
                 try {
                     view.onResume();
                 } catch (Throwable ignored) {}
@@ -94,9 +109,16 @@ public final class SpotifyWebDialog {
                     view.resumeTimers();
                 } catch (Throwable ignored) {}
                 try {
+                    if (keepaliveTicks % 5 == 0) {
+                        view.evaluateJavascript(spoofJs(), null);
+                        view.evaluateJavascript(resilienceJs(), null);
+                        if (lastUrl.startsWith(OPEN_SPOTIFY)) injectHideCss(view);
+                    }
                     view.evaluateJavascript(watchdogJs(), null);
                 } catch (Throwable ignored) {}
                 MAIN_HANDLER.postDelayed(this, KEEPALIVE_INTERVAL_MS);
+            } else {
+                keepaliveTicks = 0;
             }
         }
     };
@@ -111,18 +133,53 @@ public final class SpotifyWebDialog {
     private static volatile boolean cookiePassed;
     private static volatile PowerManager.WakeLock wakeLock;
     private static volatile WifiManager.WifiLock wifiLock;
+    private static volatile boolean wasStarted;
+    private static volatile boolean mainFrameFailed;
     private static volatile boolean rendererRebuildScheduled;
     private static volatile Activity rendererRebuildActivity;
+    private static volatile boolean transferPending;
+    private static volatile boolean rendererProbeInFlight;
+    private static volatile long rendererLossWindowStart;
+    private static volatile int rendererLossCount;
     private static final Runnable RENDERER_REBUILD = new Runnable() {
         @Override
         public void run() {
             rendererRebuildScheduled = false;
-            Activity activity = rendererRebuildActivity;
+            Activity activity = resolveRebuildActivity();
             rendererRebuildActivity = null;
-            if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
+            if (activity != null) {
                 Log.i(LOG_TAG, "SpotifyWebDialog: Recreating WebView after renderer loss");
-                create(activity);
+                create(activity, true, "renderer recovery");
             }
+        }
+    };
+    private static final Runnable RENDERER_PROBE_TIMEOUT = new Runnable() {
+        @Override
+        public void run() {
+            if (!rendererProbeInFlight) return;
+            rendererProbeInFlight = false;
+            Log.w(LOG_TAG, "SpotifyWebDialog: Renderer probe timed out, scheduling recovery");
+            handleRendererGone("unresponsive");
+        }
+    };
+    private static final Runnable TRANSFER_TIMEOUT = new Runnable() {
+        @Override
+        public void run() {
+            if (!transferPending) return;
+            transferPending = false;
+            if (webView == null || dialog != null) return;
+            Log.w(LOG_TAG, "SpotifyWebDialog: WebView transfer timed out, stopping playback");
+            destroyNow(false, "transfer timeout");
+        }
+    };
+    private static final Runnable IDLE_RELEASE = new Runnable() {
+        @Override
+        public void run() {
+            if (webView != null) return;
+            Log.i(LOG_TAG, "SpotifyWebDialog: No WebView after grace period, stopping playback");
+            releasePlaybackLocks();
+            Context context = SpotifyRuntime.getContext();
+            if (context != null) SpotifyPlaybackService.stop(context);
         }
     };
     private static String cachedMajor;
@@ -130,12 +187,56 @@ public final class SpotifyWebDialog {
 
     private SpotifyWebDialog() {}
 
+    private static boolean isUsable(Activity activity) {
+        return activity != null && !activity.isFinishing() && !activity.isDestroyed();
+    }
+
+    private static boolean isMainActivity(Activity activity) {
+        return activity != null && activity.getClass().getName().contains("MainActivity");
+    }
+
+    private static Activity resolveRebuildActivity() {
+        Activity activity = rendererRebuildActivity;
+        if (isUsable(activity)) return activity;
+        activity = SpotifyRuntime.getForegroundActivity();
+        if (isUsable(activity)) return activity;
+        activity = ownerActivity;
+        return isUsable(activity) ? activity : null;
+    }
+
     public static void show(final Activity activity) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        if (!isUsable(activity)) return;
         runOnMain(new Runnable() {
             @Override
             public void run() {
                 create(activity);
+            }
+        });
+    }
+
+    /** Called on every Activity resume: keeps playback alive, reattaches transferred WebView, or recreates a lost one. */
+    public static void onHostResumed(final Activity activity) {
+        if (!isUsable(activity)) return;
+        runOnMain(new Runnable() {
+            @Override
+            public void run() {
+                if (!isUsable(activity)) return;
+                WebView view = webView;
+                if (view == null) {
+                    if (wasStarted || isMainActivity(activity)) {
+                        boolean resume = rendererRebuildScheduled && lastUrl != null
+                                && lastUrl.startsWith("https://");
+                        create(activity, resume,
+                                resume ? "resume after renderer loss" : null);
+                    }
+                    return;
+                }
+                Dialog current = dialog;
+                if (current == null || !isUsable(ownerActivity)) {
+                    attachExisting(activity, "host resumed");
+                    return;
+                }
+                reassertPlayback("host resumed", true);
             }
         });
     }
@@ -147,40 +248,63 @@ public final class SpotifyWebDialog {
             public void run() {
                 WebView view = webView;
                 if (view == null) return;
-                Context context = view.getContext().getApplicationContext();
-                acquirePlaybackLocks(context != null ? context : view.getContext());
-                try {
-                    view.onResume();
-                } catch (Throwable ignored) {}
-                try {
-                    view.resumeTimers();
-                } catch (Throwable ignored) {}
-                evaluateJs(view, resilienceJs());
-                evaluateJs(view, watchdogJs());
-                startKeepalive();
+                flushCookies(view.getContext());
+                reassertPlayback(null, false);
             }
         });
     }
 
-    /** Re-asserts timers, visibility spoofing, and media watchdog when the host returns. */
+    /** Backwards-compatible foreground entry point. */
     public static void onHostForeground() {
+        onHostResumed(SpotifyRuntime.getForegroundActivity());
+    }
+
+    /** Re-asserts playback after screen, configuration, power or audio route changes. */
+    public static void onSystemStateChanged(final String reason) {
+        runOnMain(new Runnable() {
+            @Override
+            public void run() {
+                reassertPlayback(reason, true);
+            }
+        });
+    }
+
+    /** Reconnects the page/media pipeline after network changes without reloading unless needed. */
+    public static void onNetworkStateChanged(final boolean available) {
         runOnMain(new Runnable() {
             @Override
             public void run() {
                 WebView view = webView;
                 if (view == null) return;
-                Context context = view.getContext().getApplicationContext();
-                acquirePlaybackLocks(context != null ? context : view.getContext());
-                try {
-                    view.onResume();
-                } catch (Throwable ignored) {}
-                try {
-                    view.resumeTimers();
-                } catch (Throwable ignored) {}
-                evaluateJs(view, resilienceJs());
-                evaluateJs(view, watchdogJs());
-                evaluateJs(view, spoofJs());
-                startKeepalive();
+                if (available) {
+                    reassertPlayback("network available", true);
+                    evaluateJs(view, "(function(){try{window.dispatchEvent(new Event('online'));}catch(e){}})();");
+                    if (mainFrameFailed && !lastUrl.isEmpty()) {
+                        mainFrameFailed = false;
+                        try {
+                            view.reload();
+                        } catch (Throwable ignored) {}
+                    }
+                } else {
+                    reassertPlayback("network lost", false);
+                }
+            }
+        });
+    }
+
+    /** Flushes session cookies on low-memory signals and keeps the watchdog alive. */
+    public static void onMemoryPressure(final String reason) {
+        runOnMain(new Runnable() {
+            @Override
+            public void run() {
+                WebView view = webView;
+                if (view == null) return;
+                flushCookies(view.getContext());
+                if (reason != null && (reason.contains("low") || reason.contains("complete"))) {
+                    reassertPlayback("memory pressure (" + reason + ")", false);
+                } else {
+                    evaluateJs(view, watchdogJs());
+                }
             }
         });
     }
@@ -189,7 +313,7 @@ public final class SpotifyWebDialog {
         runOnMain(new Runnable() {
             @Override
             public void run() {
-                destroyNow();
+                destroyNow(false, "destroy requested");
             }
         });
     }
@@ -197,18 +321,45 @@ public final class SpotifyWebDialog {
     /** Tears the dialog down only when it is owned by the Activity being destroyed. */
     public static void destroyIfOwnedBy(final Activity activity) {
         if (activity == null) return;
+        onHostDestroyed(activity, SpotifyRuntime.getForegroundActivity());
+    }
+
+    /**
+     * Preserves the background service/locks across configuration changes, migrates playback
+     * to another resumed Activity when the old host finishes, and stops cleanly when the app exits.
+     */
+    public static void onHostDestroyed(final Activity activity, final Activity nextActivity) {
+        if (activity == null) return;
         runOnMain(new Runnable() {
             @Override
             public void run() {
-                if (ownerActivity == activity) {
-                    destroyNow();
+                if (ownerActivity != activity) return;
+                Activity next = nextActivity != null && nextActivity != activity ? nextActivity : null;
+                if (!isUsable(next)) {
+                    Activity foreground = SpotifyRuntime.getForegroundActivity();
+                    if (isUsable(foreground) && foreground != activity) next = foreground;
+                    else next = null;
                 }
+                if (activity.isChangingConfigurations()) {
+                    Log.i(LOG_TAG, "SpotifyWebDialog: Preserving WebView across configuration change");
+                    Activity target = next != null && next != activity && isUsable(next)
+                            ? next : null;
+                    transferWebView(target, "configuration change");
+                    return;
+                }
+                if (next != null) {
+                    Log.i(LOG_TAG, "SpotifyWebDialog: Migrating WebView playback to resumed Activity");
+                    transferWebView(next, "host handoff");
+                    return;
+                }
+                destroyNow(false, activity.isFinishing() ? "host finishing" : "host destroyed");
             }
         });
     }
 
-    private static void destroyNow() {
-        Log.i(LOG_TAG, "SpotifyWebDialog: Destroying WebView and stopping playback");
+    /** Removes the live WebView from the dying Activity dialog without destroying it. */
+    private static void transferWebView(Activity target, String reason) {
+        WebView view = webView;
         Dialog current = dialog;
         dialog = null;
         if (current != null) {
@@ -216,7 +367,157 @@ public final class SpotifyWebDialog {
                 current.setOnDismissListener(null);
             } catch (Throwable ignored) {}
         }
-        cleanupResources();
+        if (view != null) {
+            try {
+                ViewParent parent = view.getParent();
+                if (parent instanceof ViewGroup) {
+                    ((ViewGroup) parent).removeView(view);
+                }
+            } catch (Throwable ignored) {}
+            flushCookies(view.getContext());
+            try {
+                view.onResume();
+                view.resumeTimers();
+            } catch (Throwable ignored) {}
+        }
+        if (current != null) {
+            try {
+                current.dismiss();
+            } catch (Throwable ignored) {}
+        }
+        layout = null;
+        progressBar = null;
+        ownerActivity = null;
+        if (view == null) return;
+        if (target != null && isUsable(target)) {
+            attachExisting(target, reason);
+            return;
+        }
+        MAIN_HANDLER.removeCallbacks(TRANSFER_TIMEOUT);
+        transferPending = true;
+        MAIN_HANDLER.postDelayed(TRANSFER_TIMEOUT, TRANSFER_TIMEOUT_MS);
+        Log.i(LOG_TAG, "SpotifyWebDialog: WebView detached, waiting for next Activity");
+    }
+
+    /** Re-parents the preserved WebView into a fresh 1x1 Dialog owned by the new Activity. */
+    private static void attachExisting(final Activity activity, String reason) {
+        if (!isUsable(activity)) return;
+        WebView existing = webView;
+        if (existing == null) {
+            create(activity);
+            return;
+        }
+        MAIN_HANDLER.removeCallbacks(IDLE_RELEASE);
+        MAIN_HANDLER.removeCallbacks(TRANSFER_TIMEOUT);
+        MAIN_HANDLER.removeCallbacks(RENDERER_REBUILD);
+        transferPending = false;
+        rendererRebuildScheduled = false;
+        rendererRebuildActivity = null;
+        Dialog current = dialog;
+        if (current != null) {
+            if (current.isShowing() && ownerActivity == activity && isUsable(ownerActivity)) {
+                reassertPlayback(reason, true);
+                return;
+            }
+            try {
+                current.setOnDismissListener(null);
+            } catch (Throwable ignored) {}
+            try {
+                current.dismiss();
+            } catch (Throwable ignored) {}
+            dialog = null;
+        }
+        try {
+            ViewParent parent = existing.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(existing);
+            }
+        } catch (Throwable ignored) {}
+        Log.i(LOG_TAG, "SpotifyWebDialog: Reattaching preserved WebView (" + reason + ")");
+        final LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.TRANSPARENT);
+        root.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        final ProgressBar progress = new ProgressBar(
+                activity, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true);
+        progress.setVisibility(View.GONE);
+        root.addView(progress);
+        root.addView(existing, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        Context appContext = activity.getApplicationContext();
+        if (appContext == null) appContext = activity;
+        showDialog(activity, root, progress, existing, appContext);
+        if (lastUrl != null && lastUrl.startsWith(OPEN_SPOTIFY)) {
+            toggleLayout(false);
+        } else if (lastUrl != null && (lastUrl.contains("accounts.spotify.com")
+                || lastUrl.contains("/login"))) {
+            toggleLayout(true);
+        }
+        reassertPlayback(reason, true);
+    }
+
+    private static void reassertPlayback(String reason, boolean bringFocus) {
+        WebView view = webView;
+        if (view == null) return;
+        Context context = view.getContext();
+        Context app = context.getApplicationContext();
+        Context appContext = app != null ? app : context;
+        ensurePlaybackService(appContext);
+        acquirePlaybackLocks(appContext);
+        try {
+            view.onResume();
+        } catch (Throwable ignored) {}
+        try {
+            view.resumeTimers();
+        } catch (Throwable ignored) {}
+        if (bringFocus) {
+            try {
+                view.requestFocus();
+            } catch (Throwable ignored) {}
+        }
+        evaluateJs(view, spoofJs());
+        evaluateJs(view, resilienceJs());
+        evaluateJs(view, watchdogJs());
+        if (lastUrl.startsWith(OPEN_SPOTIFY)) {
+            injectHideCss(view);
+        }
+        startKeepalive();
+        if (reason != null) {
+            Log.i(LOG_TAG, "SpotifyWebDialog: Reasserting playback (" + reason + ")");
+        }
+    }
+
+    private static void ensurePlaybackService(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        if (app == null) app = context;
+        SpotifyPlaybackService.start(app);
+    }
+
+    private static void flushCookies(Context context) {
+        if (context == null) return;
+        try {
+            captureCookies(context);
+            CookieManager.getInstance().flush();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void destroyNow(boolean keepBackground, String reason) {
+        Log.i(LOG_TAG, "SpotifyWebDialog: Destroying WebView (" + reason + ")");
+        WebView mainView = webView;
+        if (mainView != null) {
+            flushCookies(mainView.getContext());
+        }
+        Dialog current = dialog;
+        dialog = null;
+        if (current != null) {
+            try {
+                current.setOnDismissListener(null);
+            } catch (Throwable ignored) {}
+        }
+        cleanupResources(keepBackground);
         if (current != null) {
             try {
                 current.dismiss();
@@ -224,12 +525,24 @@ public final class SpotifyWebDialog {
         }
     }
 
-    private static void cleanupResources() {
+    private static void cleanupResources(boolean keepBackground) {
         MAIN_HANDLER.removeCallbacks(KEEPALIVE);
         MAIN_HANDLER.removeCallbacks(RENDERER_REBUILD);
+        MAIN_HANDLER.removeCallbacks(RENDERER_PROBE_TIMEOUT);
+        MAIN_HANDLER.removeCallbacks(TRANSFER_TIMEOUT);
+        MAIN_HANDLER.removeCallbacks(IDLE_RELEASE);
+        keepaliveTicks = 0;
         rendererRebuildScheduled = false;
         rendererRebuildActivity = null;
-        releasePlaybackLocks();
+        transferPending = false;
+        rendererProbeInFlight = false;
+        if (!keepBackground) {
+            releasePlaybackLocks();
+            Context context = SpotifyRuntime.getContext();
+            if (context != null) SpotifyPlaybackService.stop(context);
+        } else {
+            MAIN_HANDLER.postDelayed(IDLE_RELEASE, IDLE_RELEASE_DELAY_MS);
+        }
         WebView mainView = webView;
         webView = null;
         layout = null;
@@ -301,17 +614,30 @@ public final class SpotifyWebDialog {
     }
 
     private static void handleRendererGone() {
+        handleRendererGone("gone");
+    }
+
+    private static void handleRendererGone(final String reason) {
         runOnMain(new Runnable() {
             @Override
             public void run() {
                 if (rendererRebuildScheduled) return;
-                final Activity activity = ownerActivity;
-                Log.w(LOG_TAG, "SpotifyWebDialog: Renderer lost, rebuilding WebView");
-                destroyNow();
-                if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+                final Activity activity = resolveRebuildActivity();
+                Log.w(LOG_TAG, "SpotifyWebDialog: Renderer lost (" + reason + "), rebuilding WebView");
+                long now = SystemClock.elapsedRealtime();
+                if (now - rendererLossWindowStart > RENDERER_LOSS_WINDOW_MS) {
+                    rendererLossWindowStart = now;
+                    rendererLossCount = 0;
+                }
+                rendererLossCount++;
+                long delay = rendererLossCount > 2
+                        ? Math.min(750L * rendererLossCount, 4000L)
+                        : 750L;
+                destroyNow(true, "renderer lost: " + reason);
+                if (activity == null) return;
                 rendererRebuildScheduled = true;
                 rendererRebuildActivity = activity;
-                MAIN_HANDLER.postDelayed(RENDERER_REBUILD, 1000L);
+                MAIN_HANDLER.postDelayed(RENDERER_REBUILD, delay);
             }
         });
     }
@@ -331,17 +657,127 @@ public final class SpotifyWebDialog {
         } catch (Throwable ignored) {}
     }
 
+    private static void probeRenderer(final WebView view) {
+        runOnMain(new Runnable() {
+            @Override
+            public void run() {
+                if (view == null || view != webView) return;
+                if (rendererProbeInFlight || rendererRebuildScheduled) return;
+                rendererProbeInFlight = true;
+                MAIN_HANDLER.removeCallbacks(RENDERER_PROBE_TIMEOUT);
+                MAIN_HANDLER.postDelayed(RENDERER_PROBE_TIMEOUT, RENDERER_PROBE_TIMEOUT_MS);
+                try {
+                    view.evaluateJavascript("(function(){return 'pong';})()",
+                            new ValueCallback<String>() {
+                                @Override
+                                public void onReceiveValue(String value) {
+                                    onRendererProbeResult(view, "javascript probe");
+                                }
+                            });
+                } catch (Throwable t) {
+                    Log.w(LOG_TAG, "SpotifyWebDialog: Renderer probe failed: " + t.getMessage());
+                }
+            }
+        });
+    }
+
+    private static void onRendererProbeResult(final WebView view, final String source) {
+        runOnMain(new Runnable() {
+            @Override
+            public void run() {
+                if (!rendererProbeInFlight) return;
+                if (view != null && view != webView) return;
+                rendererProbeInFlight = false;
+                MAIN_HANDLER.removeCallbacks(RENDERER_PROBE_TIMEOUT);
+                Log.i(LOG_TAG, "SpotifyWebDialog: Renderer responded (" + source + ")");
+                reassertPlayback("renderer responsive", true);
+            }
+        });
+    }
+
+    /** API 29+ renderer responsiveness callbacks, isolated so older Android never verifies them. */
+    private static final class Api29 {
+        private Api29() {}
+
+        static void configureRenderProcessClient(WebView view) {
+            view.setWebViewRenderProcessClient(new WebViewRenderProcessClient() {
+                @Override
+                public void onRenderProcessResponsive(
+                        WebView webView, WebViewRenderProcess rendererProcess
+                ) {
+                    onRendererProbeResult(webView, "responsive callback");
+                }
+
+                @Override
+                public void onRenderProcessUnresponsive(
+                        WebView webView, WebViewRenderProcess rendererProcess
+                ) {
+                    Log.w(LOG_TAG, "SpotifyWebDialog: Renderer unresponsive, probing before recovery");
+                    probeRenderer(webView);
+                }
+            });
+        }
+    }
+
+    /**
+     * WebView that keeps telling Chromium it is visible and focused when the host Activity is
+     * backgrounded, occluded by another app, or its window visibility is toggled by the system.
+     */
+    private static final class ResilientWebView extends WebView {
+        ResilientWebView(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(View.VISIBLE);
+        }
+
+        @Override
+        protected void onVisibilityChanged(View changedView, int visibility) {
+            super.onVisibilityChanged(changedView, View.VISIBLE);
+        }
+
+        @Override
+        public void onWindowFocusChanged(boolean hasWindowFocus) {
+            super.onWindowFocusChanged(true);
+        }
+    }
+
     private static void create(Activity activity) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        create(activity, false, null);
+    }
+
+    private static void create(Activity activity, boolean resumeLastUrl, String reason) {
+        if (!isUsable(activity)) return;
         Dialog existing = dialog;
         if (existing != null) {
-            if (existing.isShowing()) return;
-            destroyNow();
+            if (existing.isShowing() && isUsable(ownerActivity)) return;
+            destroyNow(true, "replacing stale dialog");
         }
+        MAIN_HANDLER.removeCallbacks(IDLE_RELEASE);
+        MAIN_HANDLER.removeCallbacks(TRANSFER_TIMEOUT);
+        MAIN_HANDLER.removeCallbacks(RENDERER_PROBE_TIMEOUT);
+        MAIN_HANDLER.removeCallbacks(RENDERER_REBUILD);
+        transferPending = false;
+        rendererRebuildScheduled = false;
+        rendererRebuildActivity = null;
+        rendererProbeInFlight = false;
         cookiePassed = false;
+        mainFrameFailed = false;
+        keepaliveTicks = 0;
+        wasStarted = true;
+        String resumeUrl = "";
+        if (resumeLastUrl && lastUrl != null && lastUrl.startsWith("https://")) {
+            resumeUrl = lastUrl;
+        }
+        if (resumeUrl.isEmpty()) {
+            lastUrl = OPEN_SPOTIFY_SLASH;
+        }
+        if (reason != null) {
+            Log.i(LOG_TAG, "SpotifyWebDialog: Creating WebView (" + reason + ")");
+        }
         WebView.setWebContentsDebuggingEnabled(true);
-        final Dialog d = new Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar);
-
         final LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.TRANSPARENT);
@@ -354,7 +790,11 @@ public final class SpotifyWebDialog {
         progress.setVisibility(View.GONE);
         root.addView(progress);
 
-        final WebView view = new WebView(activity);
+        Context appContext = activity.getApplicationContext();
+        if (appContext == null) appContext = activity;
+        final WebView view = new ResilientWebView(appContext);
+        view.setFocusable(true);
+        view.setFocusableInTouchMode(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
@@ -384,55 +824,26 @@ public final class SpotifyWebDialog {
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setSupportMultipleWindows(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        Context appContext = activity.getApplicationContext();
-        if (appContext == null) appContext = activity;
         view.addJavascriptInterface(new WebBridge(appContext), "androidBridge");
         view.setWebChromeClient(new ChromeClient(appContext));
         view.setWebViewClient(new Client(appContext));
-
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                Api29.configureRenderProcessClient(view);
+            } catch (Throwable t) {
+                Log.w(LOG_TAG, "SpotifyWebDialog: Render process client unavailable: " + t.getMessage());
+            }
+        }
         root.addView(view, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        d.setContentView(root);
+        if (!showDialog(activity, root, progress, view, appContext)) return;
 
-        Window window = d.getWindow();
-        if (window != null) {
-            window.setLayout(1, 1);
-            window.setGravity(8388659);
-            window.addFlags(16777216);
-            window.setFlags(32, 32);
-            window.setFlags(8, 8);
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.setDimAmount(0f);
-        }
-        webView = view;
-        layout = root;
-        progressBar = progress;
-        dialog = d;
-        ownerActivity = activity;
-        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            @Override
-            public void onDismiss(DialogInterface dlg) {
-                if (dialog == d) {
-                    dialog = null;
-                    cleanupResources();
-                }
-            }
-        });
-        try {
-            d.show();
-        } catch (Throwable t) {
-            if (dialog == d) {
-                dialog = null;
-                cleanupResources();
-            }
-            try {
-                d.dismiss();
-            } catch (Throwable ignored) {}
-            Log.w(LOG_TAG, "SpotifyWebDialog: Failed to show dialog", t);
+        if (!resumeUrl.isEmpty()) {
+            Log.i(LOG_TAG, "dhpOS: Resuming WebView URL " + resumeUrl);
+            applyUserAgent(view, resumeUrl);
+            view.loadUrl(resumeUrl);
             return;
         }
-        acquirePlaybackLocks(appContext);
-        startKeepalive();
 
         String saved = SpotifyPrefs.get(activity).getString(SpotifyPrefs.KEY_WEB_COOKIES, null);
         if (saved == null || saved.isEmpty()) {
@@ -456,6 +867,65 @@ public final class SpotifyWebDialog {
         Log.i(LOG_TAG, "dhpOS: Restored cookies, loading open.spotify.com...");
         applyUserAgent(view, OPEN_SPOTIFY_SLASH);
         view.loadUrl(OPEN_SPOTIFY_SLASH);
+    }
+
+    private static boolean showDialog(
+            final Activity activity,
+            final LinearLayout root,
+            final ProgressBar progress,
+            final WebView view,
+            final Context appContext
+    ) {
+        final Dialog d = new Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar);
+        d.setContentView(root);
+        Window window = d.getWindow();
+        if (window != null) {
+            window.setLayout(1, 1);
+            window.setGravity(8388659);
+            window.addFlags(16777216);
+            window.setFlags(32, 32);
+            window.setFlags(8, 8);
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setDimAmount(0f);
+        }
+        webView = view;
+        layout = root;
+        progressBar = progress;
+        dialog = d;
+        ownerActivity = activity;
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dlg) {
+                if (dialog == d) {
+                    dialog = null;
+                    Activity fallback = resolveRebuildActivity();
+                    boolean preserve = wasStarted && fallback != null;
+                    cleanupResources(preserve);
+                    if (preserve) {
+                        rendererRebuildScheduled = true;
+                        rendererRebuildActivity = fallback;
+                        MAIN_HANDLER.postDelayed(RENDERER_REBUILD, 500L);
+                    }
+                }
+            }
+        });
+        try {
+            d.show();
+        } catch (Throwable t) {
+            if (dialog == d) {
+                dialog = null;
+            }
+            try {
+                d.dismiss();
+            } catch (Throwable ignored) {}
+            Log.w(LOG_TAG, "SpotifyWebDialog: Failed to show dialog", t);
+            cleanupResources(false);
+            return false;
+        }
+        acquirePlaybackLocks(appContext);
+        ensurePlaybackService(appContext);
+        startKeepalive();
+        return true;
     }
 
     private static void runOnMain(Runnable action) {
@@ -692,14 +1162,37 @@ public final class SpotifyWebDialog {
                  + "  try{doc.hasFocus=function(){return true;};}catch(e){}\n"
                  + "};\n"
                  + "setVis();\n"
+                 + "win.__morpheReapplyVisibility=setVis;\n"
                  + "if(!win.__morpheResilience){\n"
                  + "  win.__morpheResilience=true;\n"
+                 + "  if(!win.__morpheHeartbeat){\n"
+                 + "    win.__morpheHeartbeat=setInterval(function(){\n"
+                 + "      try{setVis();}catch(e){}\n"
+                 + "      try{if(win.__morpheWatchdog)win.__morpheWatchdog();}catch(e){}\n"
+                 + "    },2000);\n"
+                 + "  }\n"
                  + "  try{\n"
                  + "    var stop=function(e){try{e.stopImmediatePropagation();}catch(x){}};\n"
                  + "    win.addEventListener('visibilitychange',stop,true);\n"
                  + "    win.addEventListener('webkitvisibilitychange',stop,true);\n"
                  + "    doc.addEventListener('visibilitychange',stop,true);\n"
                  + "    doc.addEventListener('webkitvisibilitychange',stop,true);\n"
+                 + "    if(/(^|\\.)open\\.spotify\\.com$/.test(location.hostname)){\n"
+                 + "      win.addEventListener('blur',stop,true);\n"
+                 + "      doc.addEventListener('blur',stop,true);\n"
+                 + "      win.addEventListener('freeze',stop,true);\n"
+                 + "      doc.addEventListener('freeze',stop,true);\n"
+                 + "      ['pagehide','beforeunload'].forEach(function(ev){\n"
+                 + "        var guard=function(e){try{if(win.__morpheShouldPlay&&win.__morpheShouldPlay()){e.stopImmediatePropagation();}}catch(x){}};\n"
+                 + "        win.addEventListener(ev,guard,true);\n"
+                 + "        doc.addEventListener(ev,guard,true);\n"
+                 + "      });\n"
+                 + "    }\n"
+                 + "  }catch(e){}\n"
+                 + "  try{\n"
+                 + "    var kick=function(){try{if(win.__morpheWatchdog)win.__morpheWatchdog();}catch(e){}};\n"
+                 + "    win.addEventListener('online',function(){setTimeout(kick,400);},true);\n"
+                 + "    win.addEventListener('offline',function(){setTimeout(kick,800);},true);\n"
                  + "  }catch(e){}\n"
                  + "  win.__morpheMedia=win.__morpheMedia||[];\n"
                  + "  var media=win.__morpheMedia;\n"
@@ -713,6 +1206,19 @@ public final class SpotifyWebDialog {
                  + "    }catch(e){}\n"
                  + "  };\n"
                  + "  win.__morpheFixMedia=fix;\n"
+                 + "  var recover=function(m){\n"
+                 + "    try{\n"
+                 + "      if(!m)return;\n"
+                 + "      if(!win.__morpheShouldPlay||!win.__morpheShouldPlay())return;\n"
+                 + "      var now=Date.now();\n"
+                 + "      if(m.__morpheRecoverAt&&now-m.__morpheRecoverAt<5000)return;\n"
+                 + "      m.__morpheRecoverAt=now;\n"
+                 + "      m.__morpheStuck=0;\n"
+                 + "      try{m.load();}catch(e){}\n"
+                 + "      try{var p=m.play();if(p&&p.catch)p.catch(function(){});}catch(e){}\n"
+                 + "    }catch(e){}\n"
+                 + "  };\n"
+                 + "  win.__morpheRecoverMedia=recover;\n"
                  + "  var track=function(m){\n"
                  + "    try{\n"
                  + "      if(!m||media.indexOf(m)>=0)return;\n"
@@ -720,6 +1226,7 @@ public final class SpotifyWebDialog {
                  + "      ['playing','play','volumechange','pause','stalled','waiting','seeking','seeked'].forEach(function(ev){\n"
                  + "        try{m.addEventListener(ev,function(){fix(m);},true);}catch(e){}\n"
                  + "      });\n"
+                 + "      try{m.addEventListener('error',function(){recover(m);},true);}catch(e){}\n"
                  + "    }catch(e){}\n"
                  + "  };\n"
                  + "  win.__morpheTrackMedia=track;\n"
@@ -769,6 +1276,20 @@ public final class SpotifyWebDialog {
                  + "    }\n"
                  + "  }catch(e){}\n"
                  + "  try{\n"
+                 + "    var mdes=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'muted');\n"
+                 + "    if(mdes&&mdes.set&&!HTMLMediaElement.prototype.__morpheMutedHooked){\n"
+                 + "      HTMLMediaElement.prototype.__morpheMutedHooked=true;\n"
+                 + "      Object.defineProperty(HTMLMediaElement.prototype,'muted',{\n"
+                 + "        configurable:true,\n"
+                 + "        get:mdes.get,\n"
+                 + "        set:function(v){\n"
+                 + "          try{if(v&&win.__morpheShouldPlay&&win.__morpheShouldPlay())v=false;}catch(e){}\n"
+                 + "          return mdes.set.call(this,v);\n"
+                 + "        }\n"
+                 + "      });\n"
+                 + "    }\n"
+                 + "  }catch(e){}\n"
+                 + "  try{\n"
                  + "    var ms=window.navigator&&navigator.mediaSession;\n"
                  + "    if(ms){\n"
                  + "      var d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ms),'playbackState');\n"
@@ -787,8 +1308,8 @@ public final class SpotifyWebDialog {
                  + "  try{\n"
                  + "    var btn=doc.querySelector('[data-testid=\"control-button-playpause\"]');\n"
                  + "    var label=btn?((btn.getAttribute('aria-label')||'')+' '+(btn.getAttribute('title')||'')):'';\n"
-                 + "    if(/(paus|t\\u1ea1m d\\u1eebng|d\\u1eebng|duraklat|\\u043f\\u0430\\u0443\\u0437\\u0430|\\u4e00\\u6642\\u505c\\u6b62|\\uc77c\\uc2dc\\uc911\\uc9c0|\\u6682\\u505c|\\u66ab\\u505c|\\u0625\\u064a\\u0642\\u0627\\u0641|\\u0930\\u094b\\u0915\\u0947\\u0902)/i.test(label))return true;\n"
-                 + "    if(/(play|reproduc|reproduz|abspiel|wiedergabe|lecture|\\u00f6rat|ch\\u01a1i|ph\\u00e1t|\\u0441\\u043b\\u0443\\u0448\\u0430\\u0442\\u044c|\\u518d\\u751f|\\uc7ac\\uc0dd|\\u64ad\\u653e|\\u64ad\\u653e|\\u062a\\u0634\\u063a\\u064a\\u0644|\\u091a\\u0932\\u093e\\u090f\\u0902)/i.test(label))return false;\n"
+                 + "    if(/(paus|jeda|pozastav|tauko|sz\\u00fcnet|t\\u1ea1m d\\u1eebng|d\\u1eebng|duraklat|\\u043f\\u0430\\u0443\\u0437\\u0430|\\u4e00\\u6642\\u505c\\u6b62|\\uc77c\\uc2dc\\uc911\\uc9c0|\\u6682\\u505c|\\u66ab\\u505c|\\u0625\\u064a\\u0642\\u0627\\u0641|\\u0930\\u094b\\u0915\\u0947\\u0902|\\u03c0\\u03b1\\u03cd\\u03c3\\u03b7|\\u05d4\\u05e9\\u05d4\\u05d4|\\u0e2b\\u0e22\\u0e38\\u0e14\\u0e0a\\u0e31\\u0e48\\u0e27\\u0e04\\u0e23\\u0e32\\u0e27)/i.test(label))return true;\n"
+                 + "    if(/(play|reproduc|reproduz|abspiel|wiedergabe|lecture|\\u00f6rat|ch\\u01a1i|ph\\u00e1t|\\u0441\\u043b\\u0443\\u0448\\u0430\\u0442\\u044c|\\u518d\\u751f|\\uc7ac\\uc0dd|\\u64ad\\u653e|\\u062a\\u0634\\u063a\\u064a\\u0644|\\u091a\\u0932\\u093e\\u090f\\u0902)/i.test(label))return false;\n"
                  + "  }catch(e){}\n"
                  + "  try{\n"
                  + "    if(win.__morphePlaybackState==='playing')return true;\n"
@@ -803,6 +1324,7 @@ public final class SpotifyWebDialog {
                  + "};\n"
                  + "win.__morpheWatchdog=function(){\n"
                  + "  try{\n"
+                 + "    try{if(win.__morpheReapplyVisibility)win.__morpheReapplyVisibility();}catch(e){}\n"
                  + "    var media=win.__morpheMedia=win.__morpheMedia||[];\n"
                  + "    try{\n"
                  + "      var nodes=doc.querySelectorAll('audio,video');\n"
@@ -817,17 +1339,26 @@ public final class SpotifyWebDialog {
                  + "        if(shouldPlay){\n"
                  + "          if(m.volume<0.01)m.volume=1;\n"
                  + "          if(m.muted)m.muted=false;\n"
+                 + "          if(m.error&&win.__morpheRecoverMedia)win.__morpheRecoverMedia(m);\n"
                  + "        }\n"
                  + "        if(!m.paused&&!m.ended){anyPlaying=true;if(!m.muted&&m.volume>0.01)audible=true;}\n"
                  + "        if(m.readyState>=2&&!m.ended&&(m.currentSrc||m.src))candidate=true;\n"
                  + "        if(shouldPlay&&!m.paused&&!m.ended){\n"
                  + "          var t=m.currentTime;\n"
-                 + "          if(typeof m.__morpheTime==='number'&&t>m.__morpheTime+0.05)m.__morpheProgressAt=now;\n"
+                 + "          if(typeof m.__morpheTime==='number'){\n"
+                 + "            if(t>m.__morpheTime+0.05){m.__morpheProgressAt=now;m.__morpheStuck=0;}\n"
+                 + "            else m.__morpheStuck=(m.__morpheStuck||0)+1;\n"
+                 + "          }\n"
                  + "          m.__morpheTime=t;\n"
                  + "          if(!m.__morpheProgressAt)m.__morpheProgressAt=now;\n"
+                 + "          if(m.__morpheStuck>=4){\n"
+                 + "            m.__morpheStuck=0;\n"
+                 + "            try{var sp=m.play();if(sp&&sp.catch)sp.catch(function(){});}catch(e){}\n"
+                 + "          }\n"
                  + "        }else{\n"
                  + "          m.__morpheTime=undefined;\n"
                  + "          m.__morpheProgressAt=undefined;\n"
+                 + "          m.__morpheStuck=0;\n"
                  + "        }\n"
                  + "      }catch(e){}\n"
                  + "    }\n"
@@ -872,7 +1403,7 @@ public final class SpotifyWebDialog {
     private static void injectHideCss(WebView view) {
         if (view == null) return;
         evaluateJs(view, "(function(){try{if(document.getElementById('__morphe_hide_css'))return;var style=document.createElement('style');style.id='__morphe_hide_css';style.innerHTML='html, body, #main, .Root, #app-mount, .main-view-container { opacity: 0 !important; pointer-events: none !important; background: transparent !important; }';document.head.appendChild(style);}catch(e){}})();");
-        evaluateJs(view, "(function(){try{var s=document.createElement('style');s.innerHTML='div[role=\"dialog\"][aria-modal=\"true\"],div[data-testid=\"modal-container\"],.GenericModal{display:none!important;}';document.head.appendChild(s);}catch(e){}})();");
+        evaluateJs(view, "(function(){try{if(document.getElementById('__morphe_hide_dialog_css'))return;var s=document.createElement('style');s.id='__morphe_hide_dialog_css';s.innerHTML='div[role=\"dialog\"][aria-modal=\"true\"],div[data-testid=\"modal-container\"],.GenericModal{display:none!important;}';document.head.appendChild(s);}catch(e){}})();");
     }
 
     private static WebResourceResponse emptyResponse(String mime) {
@@ -942,6 +1473,7 @@ public final class SpotifyWebDialog {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             super.onPageStarted(view, url, favicon);
+            mainFrameFailed = false;
             fixLoginUserAgent(view, url);
             lastUrl = url == null ? "" : url;
             captureCookies(context);
@@ -960,6 +1492,7 @@ public final class SpotifyWebDialog {
 
         @Override
         public void onPageFinished(WebView view, String url) {
+            mainFrameFailed = false;
             lastUrl = url == null ? "" : url;
             if (url != null && url.startsWith(OPEN_SPOTIFY)) {
                 toggleLayout(false);
@@ -975,8 +1508,36 @@ public final class SpotifyWebDialog {
 
         @Override
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-            handleRendererGone();
+            handleRendererGone(detail != null && detail.didCrash() ? "crash" : "gone");
             return true;
+        }
+
+        @SuppressWarnings("deprecation")
+        @Override
+        public void onReceivedError(
+                WebView view, int errorCode, String description, String failingUrl
+        ) {
+            super.onReceivedError(view, errorCode, description, failingUrl);
+            if (failingUrl != null && (failingUrl.startsWith(OPEN_SPOTIFY)
+                    || failingUrl.startsWith("https://accounts.spotify.com"))) {
+                mainFrameFailed = true;
+                Log.w(LOG_TAG, "SpotifyWebDialog: Main frame load error " + errorCode
+                        + ": " + description);
+            }
+        }
+
+        @Override
+        public void onReceivedError(
+                WebView view, WebResourceRequest request, WebResourceError error
+        ) {
+            super.onReceivedError(view, request, error);
+            if (request != null && request.isForMainFrame()) {
+                mainFrameFailed = true;
+                int code = error != null ? error.getErrorCode() : 0;
+                CharSequence desc = error != null ? error.getDescription() : "";
+                Log.w(LOG_TAG, "SpotifyWebDialog: Main frame load error " + code
+                        + ": " + desc);
+            }
         }
 
         @Override

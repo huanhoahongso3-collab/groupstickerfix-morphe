@@ -34,10 +34,15 @@ private const val SPOTIFY_COLOR_DRAWABLE_CLASS = "Ldhp/tpl/groupstickerfix/spoti
 private const val SPOTIFY_PORTER_DUFF_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyPorterDuffColorFilter;"
 
 private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+private const val SPOTIFY_PLAYBACK_SERVICE_CLASS =
+    "dhp.tpl.groupstickerfix.spotify.SpotifyPlaybackService"
 private val SPOTIFY_PLAYBACK_PERMISSIONS = listOf(
     "android.permission.WAKE_LOCK",
+    "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.ACCESS_WIFI_STATE",
     "android.permission.CHANGE_WIFI_STATE",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
 )
 
 private const val SPOTIFY_APPLICATION_CLASS = "Lcom/spotify/music/SpotifyApplication;"
@@ -364,6 +369,28 @@ private val spotifyPlaybackPermissionsPatch = resourcePatch {
                     manifest.appendChild(permissionEl)
                 }
             }
+            if (application != null) {
+                application.setAttributeNS(ANDROID_NS, "android:largeHeap", "true")
+                application.setAttributeNS(ANDROID_NS, "android:hardwareAccelerated", "true")
+                val services = doc.getElementsByTagName("service")
+                var serviceDeclared = false
+                for (index in 0 until services.length) {
+                    val node = services.item(index) as? Element ?: continue
+                    val name = node.getAttributeNS(ANDROID_NS, "name")
+                        .ifEmpty { node.getAttribute("android:name") }
+                    if (name == SPOTIFY_PLAYBACK_SERVICE_CLASS) {
+                        serviceDeclared = true
+                        break
+                    }
+                }
+                if (!serviceDeclared) {
+                    val serviceEl = doc.createElement("service")
+                    serviceEl.setAttribute("android:name", SPOTIFY_PLAYBACK_SERVICE_CLASS)
+                    serviceEl.setAttribute("android:exported", "false")
+                    serviceEl.setAttribute("android:foregroundServiceType", "mediaPlayback")
+                    application.appendChild(serviceEl)
+                }
+            }
         }
     }
 }
@@ -371,7 +398,7 @@ private val spotifyPlaybackPermissionsPatch = resourcePatch {
 @Suppress("unused")
 val spotifyRuntimePatch = bytecodePatch(
     name = "Spotify Runtime",
-    description = "REQUIRED and forced selected in Morphe Manager (cannot be deselected). Shared Spotify 9.2.14.22 runtime bootstrap: registers lifecycle callbacks, initializes Monet colors, handles Web Player startup and volume keys, injects playback wake/Wi-Fi permissions, and loads the injected Spotify helper classes. All Spotify mods require this patch to work.",
+    description = "REQUIRED and forced selected in Morphe Manager (cannot be deselected). Shared Spotify 9.2.14.22 runtime bootstrap: registers lifecycle callbacks, initializes Monet colors, handles Web Player startup and volume keys, injects playback wake/Wi-Fi/foreground-service permissions and manifest service, and loads the injected Spotify helper classes. All Spotify mods require this patch to work.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
@@ -440,7 +467,7 @@ val spotifyAdBlockPatch = bytecodePatch(
 @Suppress("unused")
 val spotifyWebPlayerPatch = bytecodePatch(
     name = "Spotify Web Player",
-    description = "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests, keeps playback volume local, automatically opens the WebView login at startup, and keeps WebView playback alive across app/song switches with wake/Wi-Fi locks, JS visibility spoofing, a media watchdog, and renderer recovery.",
+    description = "Enables Spotify 9.2.14.22 Web Player device-ID spoofing in HTTP requests, keeps playback volume local, automatically opens the WebView login at startup, and keeps WebView playback alive across app/system switches with a media foreground service, wake/Wi-Fi locks, visibility-proof WebView subclass, JS visibility/focus/blur spoofing, media watchdog recovery, system/network/audio hooks, activity handoff, configuration-change preservation, and renderer recovery.",
     default = true,
 ) {
     compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
