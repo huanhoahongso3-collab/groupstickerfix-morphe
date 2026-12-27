@@ -43,23 +43,36 @@ public final class SpotifySettingsDialog {
     private static final int OFF_TINT = -7829368;
 
     private static volatile Dialog currentDialog;
+    private static volatile Activity currentOwner;
 
     private SpotifySettingsDialog() {}
 
     public static void show(final Activity activity, final Rect targetRect, final View targetView) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-        if (currentDialog != null && currentDialog.isShowing()) return;
+        Dialog existing = currentDialog;
+        if (existing != null) {
+            if (existing.isShowing()) return;
+            currentDialog = null;
+            currentOwner = null;
+            try {
+                existing.setOnDismissListener(null);
+                existing.dismiss();
+            } catch (Throwable ignored) {}
+        }
         Log.i(TAG, "[REVANCED_SETTINGS] Opening SettingsSheet dialog");
         final SharedPreferences prefs = SpotifyPrefs.get(activity);
+        final Activity owner = activity;
 
         final Dialog dialog = new Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar);
-        currentDialog = dialog;
         dialog.setCancelable(true);
         dialog.setCanceledOnTouchOutside(false);
         dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface d) {
-                if (currentDialog == dialog) currentDialog = null;
+                if (currentDialog == dialog) {
+                    currentDialog = null;
+                    if (currentOwner == owner) currentOwner = null;
+                }
             }
         });
 
@@ -334,15 +347,40 @@ public final class SpotifySettingsDialog {
             window.setBackgroundDrawable(new ColorDrawable(0));
             window.setDimAmount(0f);
         }
-        dialog.show();
+        currentDialog = dialog;
+        currentOwner = owner;
+        try {
+            dialog.show();
+        } catch (Throwable t) {
+            if (currentDialog == dialog) {
+                currentDialog = null;
+                if (currentOwner == owner) currentOwner = null;
+            }
+            try {
+                dialog.setOnDismissListener(null);
+                dialog.dismiss();
+            } catch (Throwable ignored) {}
+            Log.w(TAG, "[REVANCED_SETTINGS] Failed to show SettingsSheet", t);
+        }
     }
 
     public static void dismissIfShowing() {
         Dialog dialog = currentDialog;
+        currentDialog = null;
+        currentOwner = null;
         if (dialog != null) {
             try {
+                dialog.setOnDismissListener(null);
                 dialog.dismiss();
             } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Dismisses the sheet only when it is still attached to the Activity being destroyed. */
+    public static void dismissIfOwnedBy(final Activity activity) {
+        if (activity == null) return;
+        if (currentOwner == activity) {
+            dismissIfShowing();
         }
     }
 

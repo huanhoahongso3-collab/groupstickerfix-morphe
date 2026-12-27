@@ -70,16 +70,19 @@ public final class SpotifyGuards {
     }
 
     public static SharedPreferences.Editor remove(SharedPreferences.Editor editor, String key) {
+        if (editor == null) return null;
         try {
             Field outerField = findField(editor.getClass(), "this$0");
             outerField.setAccessible(true);
             Object impl = outerField.get(editor);
-            Field fileField = findField(impl.getClass(), "mFile");
-            fileField.setAccessible(true);
-            Object file = fileField.get(impl);
-            if (file != null && file.toString().contains("com.spotify.music")) {
-                Log.i(TAG, "[W]lp_block_rm:" + (key == null ? "(null)" : key));
-                return editor;
+            if (impl != null) {
+                Field fileField = findField(impl.getClass(), "mFile");
+                fileField.setAccessible(true);
+                Object file = fileField.get(impl);
+                if (file != null && file.toString().contains("com.spotify.music")) {
+                    Log.i(TAG, "[W]lp_block_rm:" + (key == null ? "(null)" : key));
+                    return editor;
+                }
             }
         } catch (Throwable ignored) {}
         return editor.remove(key);
@@ -103,7 +106,8 @@ public final class SpotifyGuards {
     }
 
     public static void setFlags(Window window, int flags, int mask) {
-        Context context = window != null ? window.getContext() : null;
+        if (window == null) return;
+        Context context = window.getContext();
         if (!screenshotEnabled(context)) {
             window.setFlags(flags, mask);
             return;
@@ -115,7 +119,8 @@ public final class SpotifyGuards {
     }
 
     public static void addFlags(Window window, int flags) {
-        Context context = window != null ? window.getContext() : null;
+        if (window == null) return;
+        Context context = window.getContext();
         if (!screenshotEnabled(context)) {
             window.addFlags(flags);
             return;
@@ -127,11 +132,13 @@ public final class SpotifyGuards {
     }
 
     public static void setSecure(SurfaceView view, boolean secure) {
-        Context context = view != null ? view.getContext() : null;
+        if (view == null) return;
+        Context context = view.getContext();
         view.setSecure(!screenshotEnabled(context) && secure);
     }
 
     public static void setPlaybackToRemote(MediaSession session, VolumeProvider provider) {
+        if (session == null) return;
         Context context = SpotifyRuntime.getContext();
         if (context != null && SpotifyPrefs.webPlaybackEnabled(context)) {
             Log.i(TAG, "MediaSession: Bloccato passaggio a controllo remoto, manteniamo STREAM_MUSIC locale");

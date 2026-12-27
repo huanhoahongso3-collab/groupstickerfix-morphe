@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.graphics.Bitmap;
@@ -39,9 +40,11 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -89,8 +92,9 @@ public final class SpotifyWebDialog {
     private static volatile WebView webView;
     private static volatile LinearLayout layout;
     private static volatile ProgressBar progressBar;
+    private static volatile Activity ownerActivity;
+    private static final List<WebView> CHILD_WEBVIEWS = new ArrayList<>();
     private static volatile String lastUrl = "";
-    private static volatile String capturedToken;
     private static volatile boolean cookiePassed;
     private static String cachedMajor;
     private static byte[] cachedAdMp3;
@@ -111,41 +115,86 @@ public final class SpotifyWebDialog {
         runOnMain(new Runnable() {
             @Override
             public void run() {
-                MAIN_HANDLER.removeCallbacks(KEEPALIVE);
-                Log.i(LOG_TAG, "SpotifyWebDialog: Destroying WebView and stopping playback");
-                WebView view = webView;
-                webView = null;
-                if (view != null) {
-                    try {
-                        view.stopLoading();
-                        view.loadUrl("about:blank");
-                        view.onPause();
-                        view.destroy();
-                    } catch (Throwable ignored) {}
-                }
-                Dialog current = dialog;
-                dialog = null;
-                if (current != null) {
-                    try {
-                        current.dismiss();
-                    } catch (Throwable ignored) {}
-                }
-                layout = null;
-                progressBar = null;
+                destroyNow();
             }
         });
     }
 
+    /** Tears the dialog down only when it is owned by the Activity being destroyed. */
+    public static void destroyIfOwnedBy(final Activity activity) {
+        if (activity == null) return;
+        runOnMain(new Runnable() {
+            @Override
+            public void run() {
+                if (ownerActivity == activity) {
+                    destroyNow();
+                }
+            }
+        });
+    }
+
+    private static void destroyNow() {
+        Log.i(LOG_TAG, "SpotifyWebDialog: Destroying WebView and stopping playback");
+        Dialog current = dialog;
+        dialog = null;
+        if (current != null) {
+            try {
+                current.setOnDismissListener(null);
+            } catch (Throwable ignored) {}
+        }
+        cleanupResources();
+        if (current != null) {
+            try {
+                current.dismiss();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void cleanupResources() {
+        MAIN_HANDLER.removeCallbacks(KEEPALIVE);
+        WebView mainView = webView;
+        webView = null;
+        layout = null;
+        progressBar = null;
+        ownerActivity = null;
+        List<WebView> children;
+        synchronized (CHILD_WEBVIEWS) {
+            children = new ArrayList<>(CHILD_WEBVIEWS);
+            CHILD_WEBVIEWS.clear();
+        }
+        for (WebView child : children) {
+            destroyWebView(child);
+        }
+        destroyWebView(mainView);
+    }
+
+    private static void destroyWebView(WebView view) {
+        if (view == null) return;
+        try {
+            ViewParent parent = view.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(view);
+            }
+            view.stopLoading();
+            view.loadUrl("about:blank");
+            view.onPause();
+            view.removeAllViews();
+            view.destroy();
+        } catch (Throwable ignored) {}
+    }
+
     private static void create(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         Dialog existing = dialog;
-        if (existing != null && existing.isShowing()) return;
+        if (existing != null) {
+            if (existing.isShowing()) return;
+            destroyNow();
+        }
         cookiePassed = false;
         WebView.setWebContentsDebuggingEnabled(true);
         final Dialog d = new Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar);
-        dialog = d;
 
         final LinearLayout root = new LinearLayout(activity);
-        layout = root;
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.TRANSPARENT);
         root.setLayoutParams(new ViewGroup.LayoutParams(
@@ -153,13 +202,11 @@ public final class SpotifyWebDialog {
 
         final ProgressBar progress = new ProgressBar(
                 activity, null, android.R.attr.progressBarStyleHorizontal);
-        progressBar = progress;
         progress.setIndeterminate(true);
         progress.setVisibility(View.GONE);
         root.addView(progress);
 
         final WebView view = new WebView(activity);
-        webView = view;
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -177,9 +224,11 @@ public final class SpotifyWebDialog {
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setSupportMultipleWindows(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        view.addJavascriptInterface(new WebBridge(activity), "androidBridge");
-        view.setWebChromeClient(new ChromeClient(activity));
-        view.setWebViewClient(new Client(activity));
+        Context appContext = activity.getApplicationContext();
+        if (appContext == null) appContext = activity;
+        view.addJavascriptInterface(new WebBridge(appContext), "androidBridge");
+        view.setWebChromeClient(new ChromeClient(appContext));
+        view.setWebViewClient(new Client(appContext));
 
         root.addView(view, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -195,7 +244,33 @@ public final class SpotifyWebDialog {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.setDimAmount(0f);
         }
-        d.show();
+        webView = view;
+        layout = root;
+        progressBar = progress;
+        dialog = d;
+        ownerActivity = activity;
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dlg) {
+                if (dialog == d) {
+                    dialog = null;
+                    cleanupResources();
+                }
+            }
+        });
+        try {
+            d.show();
+        } catch (Throwable t) {
+            if (dialog == d) {
+                dialog = null;
+                cleanupResources();
+            }
+            try {
+                d.dismiss();
+            } catch (Throwable ignored) {}
+            Log.w(LOG_TAG, "SpotifyWebDialog: Failed to show dialog", t);
+            return;
+        }
 
         String saved = SpotifyPrefs.get(activity).getString(SpotifyPrefs.KEY_WEB_COOKIES, null);
         if (saved == null || saved.isEmpty()) {
@@ -481,14 +556,6 @@ public final class SpotifyWebDialog {
         if (end <= 0) return;
         String deviceId = "hobs_" + rest.substring(0, end);
         Log.i(LOG_TAG, "dhpOS: Captured Device ID: " + deviceId);
-        Map<String, String> headers = request.getRequestHeaders();
-        if (headers != null) {
-            String authorization = headers.get("Authorization");
-            if (authorization != null && authorization.startsWith("Bearer ")) {
-                capturedToken = authorization.substring(7);
-                Log.i(LOG_TAG, "dhpOS: Captured Token from Java header");
-            }
-        }
         try {
             SharedPreferences.Editor editor = SpotifyPrefs.get(context).edit();
             editor.putString(SpotifyPrefs.KEY_WEB_DEVICE_ID, deviceId);
@@ -672,6 +739,9 @@ public final class SpotifyWebDialog {
                 WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg
         ) {
             final WebView child = new WebView(view.getContext());
+            synchronized (CHILD_WEBVIEWS) {
+                CHILD_WEBVIEWS.add(child);
+            }
             WebSettings childSettings = child.getSettings();
             childSettings.setJavaScriptEnabled(true);
             childSettings.setDomStorageEnabled(true);
@@ -704,10 +774,10 @@ public final class SpotifyWebDialog {
                 @Override
                 public void onCloseWindow(WebView v) {
                     if (v == null) return;
-                    ViewParent parent = v.getParent();
-                    if (parent instanceof ViewGroup) {
-                        ((ViewGroup) parent).removeView(v);
+                    synchronized (CHILD_WEBVIEWS) {
+                        CHILD_WEBVIEWS.remove(v);
                     }
+                    destroyWebView(v);
                 }
             });
             ViewParent parent = view.getParent();

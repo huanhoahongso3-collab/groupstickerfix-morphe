@@ -9,6 +9,9 @@ import java.io.File;
 public final class SpotifyPrefs {
     public static final String NAME = "spotify_prefs";
 
+    /** Process-wide cache so hot hooks never re-resolve SharedPreferences per frame/draw. */
+    private static volatile SharedPreferences cachedPrefs;
+
     public static final String KEY_ADBLOCK = "enable_adblock";
     public static final String KEY_MONET = "enable_monet";
     public static final String KEY_ROUNDY = "enable_round_ui";
@@ -21,7 +24,18 @@ public final class SpotifyPrefs {
     private SpotifyPrefs() {}
 
     public static SharedPreferences get(Context context) {
-        return context.getSharedPreferences(NAME, Context.MODE_PRIVATE);
+        SharedPreferences prefs = cachedPrefs;
+        if (prefs != null) return prefs;
+        synchronized (SpotifyPrefs.class) {
+            prefs = cachedPrefs;
+            if (prefs == null) {
+                Context app = context.getApplicationContext();
+                if (app == null) app = context;
+                prefs = app.getSharedPreferences(NAME, Context.MODE_PRIVATE);
+                cachedPrefs = prefs;
+            }
+            return prefs;
+        }
     }
 
     public static void writeDefaults(Context context) {

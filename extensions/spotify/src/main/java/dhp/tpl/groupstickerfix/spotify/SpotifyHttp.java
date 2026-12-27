@@ -124,6 +124,7 @@ public final class SpotifyHttp {
 
             Field headersField = findField(request.getClass(), "headers");
             Object headersValue = headersField.get(request);
+            if (headersValue == null) return;
             if (headersValue instanceof byte[]) {
                 LinkedHashMap<String, String> headers = decodeHeaders((byte[]) headersValue);
                 if (headers != null) {

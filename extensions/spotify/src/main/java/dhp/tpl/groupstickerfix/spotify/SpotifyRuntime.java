@@ -20,6 +20,7 @@ import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.accessibility.AccessibilityNodeInfo;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -38,7 +39,6 @@ public final class SpotifyRuntime {
     private static volatile boolean initialized;
     private static volatile boolean lifecycleRegistered;
 
-    private static final WeakHashMap<Window, Window.Callback> WRAPPED_WINDOWS = new WeakHashMap<>();
     private static final WeakHashMap<Activity, ViewTreeObserver.OnGlobalLayoutListener> LAYOUT_LISTENERS =
             new WeakHashMap<>();
     private static final WeakHashMap<View, Boolean> HOOKED_VIEWS = new WeakHashMap<>();
@@ -180,12 +180,9 @@ public final class SpotifyRuntime {
                     if (pressActivity == activity) {
                         cancelPendingLongPress();
                     }
-                    if (activity.getClass().getName().contains("MainActivity")
-                            && !activity.isChangingConfigurations()
-                            && activity.isFinishing()) {
-                        Log.i(TAG, "SpotifyActivity: MainActivity isFinishing, destroying SpotifyWebDialog");
-                        SpotifyWebDialog.destroy();
-                    }
+                    unwrapWindowCallback(activity);
+                    SpotifySettingsDialog.dismissIfOwnedBy(activity);
+                    SpotifyWebDialog.destroyIfOwnedBy(activity);
                 }
             };
 
@@ -206,29 +203,43 @@ public final class SpotifyRuntime {
             return;
         }
         if (current == null) return;
-        synchronized (WRAPPED_WINDOWS) {
-            if (WRAPPED_WINDOWS.get(window) == current) return;
-        }
         try {
+            if (Proxy.isProxyClass(current.getClass())
+                    && Proxy.getInvocationHandler(current) instanceof WindowCallbackHandler) {
+                return;
+            }
             Window.Callback proxy = (Window.Callback) Proxy.newProxyInstance(
                     SpotifyRuntime.class.getClassLoader(),
                     new Class<?>[]{Window.Callback.class},
                     new WindowCallbackHandler(activity, current));
             window.setCallback(proxy);
-            synchronized (WRAPPED_WINDOWS) {
-                WRAPPED_WINDOWS.put(window, proxy);
-            }
         } catch (Throwable t) {
             Log.w(TAG, "[REVANCED_SETTINGS] Failed wrapping Window.Callback", t);
         }
     }
 
+    private static void unwrapWindowCallback(Activity activity) {
+        if (activity == null) return;
+        try {
+            Window window = activity.getWindow();
+            if (window == null) return;
+            Window.Callback current = window.getCallback();
+            if (current != null && Proxy.isProxyClass(current.getClass())) {
+                InvocationHandler handler = Proxy.getInvocationHandler(current);
+                if (handler instanceof WindowCallbackHandler) {
+                    Window.Callback original = ((WindowCallbackHandler) handler).original;
+                    if (original != null) window.setCallback(original);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static final class WindowCallbackHandler implements InvocationHandler {
-        private final Activity activity;
+        private final WeakReference<Activity> activityRef;
         private final Window.Callback original;
 
         WindowCallbackHandler(Activity activity, Window.Callback original) {
-            this.activity = activity;
+            this.activityRef = new WeakReference<>(activity);
             this.original = original;
         }
 
@@ -236,13 +247,16 @@ public final class SpotifyRuntime {
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             String name = method.getName();
             if (args != null && args.length == 1) {
-                if ("dispatchTouchEvent".equals(name) && args[0] instanceof MotionEvent) {
-                    if (handleTouchEvent(activity, (MotionEvent) args[0])) {
-                        return Boolean.TRUE;
-                    }
-                } else if ("dispatchKeyEvent".equals(name) && args[0] instanceof KeyEvent) {
-                    if (handleKeyEvent(activity, (KeyEvent) args[0])) {
-                        return Boolean.TRUE;
+                Activity activity = activityRef.get();
+                if (activity != null) {
+                    if ("dispatchTouchEvent".equals(name) && args[0] instanceof MotionEvent) {
+                        if (handleTouchEvent(activity, (MotionEvent) args[0])) {
+                            return Boolean.TRUE;
+                        }
+                    } else if ("dispatchKeyEvent".equals(name) && args[0] instanceof KeyEvent) {
+                        if (handleKeyEvent(activity, (KeyEvent) args[0])) {
+                            return Boolean.TRUE;
+                        }
                     }
                 }
             }
@@ -350,6 +364,8 @@ public final class SpotifyRuntime {
         longPressArmed = false;
         Runnable runnable = pressRunnable;
         pressRunnable = null;
+        pressActivity = null;
+        pressTargetRect = null;
         if (runnable != null) {
             MAIN.removeCallbacks(runnable);
         }
@@ -359,6 +375,9 @@ public final class SpotifyRuntime {
         if (!longPressArmed || activity == null) return;
         if (activity.isFinishing() || activity.isDestroyed()) return;
         longPressArmed = false;
+        pressActivity = null;
+        pressTargetRect = null;
+        pressRunnable = null;
         swallowAfterLongPress = true;
         Log.i(TAG, "[REVANCED_SETTINGS] Long press triggered on profile! Opening SettingsSheet...");
         try {
@@ -570,12 +589,14 @@ public final class SpotifyRuntime {
         }
         final View decor = window != null ? window.getDecorView() : null;
         if (decor == null) return;
+        final WeakReference<Activity> activityRef = new WeakReference<>(activity);
         ViewTreeObserver.OnGlobalLayoutListener listener =
                 new ViewTreeObserver.OnGlobalLayoutListener() {
                     @Override
                     public void onGlobalLayout() {
-                        if (activity.isFinishing() || activity.isDestroyed()) return;
-                        scanProfileViews(activity);
+                        Activity current = activityRef.get();
+                        if (current == null || current.isFinishing() || current.isDestroyed()) return;
+                        scanProfileViews(current);
                     }
                 };
         synchronized (LAYOUT_LISTENERS) {
@@ -590,8 +611,9 @@ public final class SpotifyRuntime {
         decor.post(new Runnable() {
             @Override
             public void run() {
-                if (!activity.isFinishing() && !activity.isDestroyed()) {
-                    scanProfileViews(activity);
+                Activity current = activityRef.get();
+                if (current != null && !current.isFinishing() && !current.isDestroyed()) {
+                    scanProfileViews(current);
                 }
             }
         });

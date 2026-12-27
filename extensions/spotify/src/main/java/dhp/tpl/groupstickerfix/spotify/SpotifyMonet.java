@@ -21,12 +21,10 @@ import android.view.Window;
 import android.widget.TextView;
 
 import java.util.Locale;
-import java.util.concurrent.ConcurrentHashMap;
 
 /** Runtime implementation of the Monet color hooks. */
 public final class SpotifyMonet {
     private static final String TAG = "RevancedXposed";
-    private static final ConcurrentHashMap<Integer, Integer> CACHE = new ConcurrentHashMap<>();
     private static volatile int neutral900 = 0xFF000000;
     private static volatile int neutral800 = 0xFF121212;
     private static volatile int accent200 = 0xFF1DB954;
@@ -80,8 +78,6 @@ public final class SpotifyMonet {
     public static int transformColor(int color) {
         if (!monetEnabled()) return color;
         if (color == 0) return 0;
-        Integer cached = CACHE.get(color);
-        if (cached != null) return cached;
 
         int alpha = Color.alpha(color);
         int red = Color.red(color);
@@ -107,7 +103,6 @@ public final class SpotifyMonet {
             result = color;
         }
         int transformed = Color.argb(alpha, Color.red(result), Color.green(result), Color.blue(result));
-        CACHE.put(color, transformed);
         if (replacementLogCount < 30 && transformed != color) {
             replacementLogCount++;
             Log.i(TAG, "[THEME_HOOK] Replaced color 0x"
@@ -197,7 +192,7 @@ public final class SpotifyMonet {
     }
 
     public static void onViewAttached(View view) {
-        if (view == null) return;
+        if (view == null || !monetEnabled()) return;
         try {
             Drawable background = view.getBackground();
             if (background instanceof ColorDrawable) {
