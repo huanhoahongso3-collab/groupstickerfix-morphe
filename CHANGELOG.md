@@ -1,3 +1,19 @@
+## [1.1.2](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/compare/v1.1.1...v1.1.2) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* **spotify:** preserve background playback, improve autofill/mute resilience, add Facebook loader target ([401c425](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/commit/401c4252390c3b3ff766b16adeb9a5b66c4c6ee8))
+
+## [1.1.2-dev.43](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/compare/v1.1.2-dev.42...v1.1.2-dev.43) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* **spotify:** preserve background playback, improve autofill/mute resilience, add Facebook loader target ([401c425](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/commit/401c4252390c3b3ff766b16adeb9a5b66c4c6ee8))
+
+## [1.1.2-dev.42](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/compare/v1.1.1...v1.1.2-dev.42) (2026-12-27)
+
+_No changes in this release._
+
 ## [1.1.1](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/compare/v1.1.0...v1.1.1) (2026-12-27)
 
 ### ✨ New Features
