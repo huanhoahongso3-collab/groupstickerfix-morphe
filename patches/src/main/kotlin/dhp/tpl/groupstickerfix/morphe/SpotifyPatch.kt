@@ -1,0 +1,689 @@
+package dhp.tpl.groupstickerfix.morphe
+
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
+import app.morphe.patcher.patch.BytecodePatchContext
+import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
+import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.ClassDef
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.Instruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import com.android.tools.smali.dexlib2.iface.reference.TypeReference
+
+private const val SPOTIFY_EXT_CLASS_PREFIX = "Ldhp/tpl/groupstickerfix/spotify/"
+private const val WEB_APP_CLASS_PREFIX = "Lapp/morphe/extension/spotify/"
+
+private const val SPOTIFY_RUNTIME_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyRuntime;"
+private const val SPOTIFY_MONET_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyMonet;"
+private const val SPOTIFY_ROUNDY_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyRoundy;"
+private const val SPOTIFY_GUARDS_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyGuards;"
+private const val SPOTIFY_HTTP_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyHttp;"
+private const val SPOTIFY_COLOR_DRAWABLE_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyColorDrawable;"
+private const val SPOTIFY_PORTER_DUFF_CLASS = "Ldhp/tpl/groupstickerfix/spotify/SpotifyPorterDuffColorFilter;"
+
+private const val SPOTIFY_APPLICATION_CLASS = "Lcom/spotify/music/SpotifyApplication;"
+private const val MATERIAL_CARD_VIEW_CLASS = "Lcom/google/android/material/card/MaterialCardView;"
+private const val ENCORE_CARD_CLASS = "Lcom/spotify/encoremobile/component/card/EncoreCard;"
+
+private const val ARTWORK_VIEW_CONSUMER_CLASS = "Lcom/spotify/encoreconsumermobile/elements/artwork/ArtworkView;"
+private const val ARTWORK_VIEW_CREATIVE_CLASS = "Lcom/spotify/creativeworkplatform/encore/elements/ArtworkView;"
+
+private const val CONTEXT_DESCRIPTOR = "Landroid/content/Context;"
+private const val VIEW_DESCRIPTOR = "Landroid/view/View;"
+
+private data class WrapperSpec(
+    val wrapperReference: String,
+    val allowDirect: Boolean = false,
+)
+
+private fun wrapper(
+    originalReference: String,
+    wrapperReference: String,
+    allowDirect: Boolean = false,
+): Pair<String, WrapperSpec> = originalReference to WrapperSpec(wrapperReference, allowDirect)
+
+private val SPOTIFY_WRAPPERS: Map<String, WrapperSpec> = listOf(
+    // Monet color hooks.
+    wrapper(
+        "Landroid/graphics/drawable/ColorDrawable;->setColor(I)V",
+        "${SPOTIFY_MONET_CLASS}->colorDrawableSetColor(Landroid/graphics/drawable/ColorDrawable;I)V",
+    ),
+    wrapper(
+        "Landroid/graphics/drawable/ColorDrawable;->getColor()I",
+        "${SPOTIFY_MONET_CLASS}->colorDrawableGetColor(Landroid/graphics/drawable/ColorDrawable;)I",
+    ),
+    wrapper(
+        "Landroid/graphics/drawable/ColorDrawable;->draw(Landroid/graphics/Canvas;)V",
+        "${SPOTIFY_MONET_CLASS}->colorDrawableDraw(Landroid/graphics/drawable/ColorDrawable;Landroid/graphics/Canvas;)V",
+    ),
+    wrapper(
+        "Landroid/content/res/ColorStateList;->getColorForState([II)I",
+        "${SPOTIFY_MONET_CLASS}->colorStateListGetColorForState(Landroid/content/res/ColorStateList;[II)I",
+    ),
+    wrapper(
+        "Landroid/graphics/Color;->parseColor(Ljava/lang/String;)I",
+        "${SPOTIFY_MONET_CLASS}->parseColor(Ljava/lang/String;)I",
+    ),
+    wrapper(
+        "Landroid/graphics/Paint;->setColor(I)V",
+        "${SPOTIFY_MONET_CLASS}->paintSetColor(Landroid/graphics/Paint;I)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Paint;->setColor(J)V",
+        "${SPOTIFY_MONET_CLASS}->paintSetColorLong(Landroid/graphics/Paint;J)V",
+    ),
+    wrapper(
+        "Landroid/view/View;->setBackgroundColor(I)V",
+        "${SPOTIFY_MONET_CLASS}->viewSetBackgroundColor(Landroid/view/View;I)V",
+    ),
+    wrapper(
+        "Landroid/view/View;->setBackgroundDrawable(Landroid/graphics/drawable/Drawable;)V",
+        "${SPOTIFY_MONET_CLASS}->viewSetBackgroundDrawable(Landroid/view/View;Landroid/graphics/drawable/Drawable;)V",
+    ),
+    wrapper(
+        "Landroid/graphics/drawable/GradientDrawable;->setColors([I)V",
+        "${SPOTIFY_MONET_CLASS}->gradientSetColors(Landroid/graphics/drawable/GradientDrawable;[I)V",
+    ),
+    wrapper(
+        "Landroid/graphics/drawable/GradientDrawable;->setColor(I)V",
+        "${SPOTIFY_MONET_CLASS}->gradientSetColor(Landroid/graphics/drawable/GradientDrawable;I)V",
+    ),
+    wrapper(
+        "Landroid/graphics/drawable/GradientDrawable;->setStroke(II)V",
+        "${SPOTIFY_MONET_CLASS}->gradientSetStroke(Landroid/graphics/drawable/GradientDrawable;II)V",
+    ),
+    wrapper(
+        "Landroid/graphics/drawable/GradientDrawable;->draw(Landroid/graphics/Canvas;)V",
+        "${SPOTIFY_MONET_CLASS}->gradientDraw(Landroid/graphics/drawable/GradientDrawable;Landroid/graphics/Canvas;)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Canvas;->drawColor(I)V",
+        "${SPOTIFY_MONET_CLASS}->canvasDrawColor(Landroid/graphics/Canvas;I)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Canvas;->drawColor(ILandroid/graphics/PorterDuff\$Mode;)V",
+        "${SPOTIFY_MONET_CLASS}->canvasDrawColorMode(Landroid/graphics/Canvas;ILandroid/graphics/PorterDuff\$Mode;)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Canvas;->drawColor(J)V",
+        "${SPOTIFY_MONET_CLASS}->canvasDrawColorLong(Landroid/graphics/Canvas;J)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Canvas;->drawColor(JLandroid/graphics/BlendMode;)V",
+        "${SPOTIFY_MONET_CLASS}->canvasDrawColorLongMode(Landroid/graphics/Canvas;JLandroid/graphics/BlendMode;)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Canvas;->drawRGB(III)V",
+        "${SPOTIFY_MONET_CLASS}->canvasDrawRGB(Landroid/graphics/Canvas;III)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Canvas;->drawARGB(IIII)V",
+        "${SPOTIFY_MONET_CLASS}->canvasDrawARGB(Landroid/graphics/Canvas;IIII)V",
+    ),
+    wrapper(
+        "Landroid/view/Window;->setBackgroundDrawable(Landroid/graphics/drawable/Drawable;)V",
+        "${SPOTIFY_MONET_CLASS}->windowSetBackgroundDrawable(Landroid/view/Window;Landroid/graphics/drawable/Drawable;)V",
+    ),
+    wrapper(
+        "Landroid/view/Window;->setStatusBarColor(I)V",
+        "${SPOTIFY_MONET_CLASS}->windowSetStatusBarColor(Landroid/view/Window;I)V",
+    ),
+    wrapper(
+        "Landroid/view/Window;->setNavigationBarColor(I)V",
+        "${SPOTIFY_MONET_CLASS}->windowSetNavigationBarColor(Landroid/view/Window;I)V",
+    ),
+    wrapper(
+        "Landroid/widget/TextView;->setTextColor(I)V",
+        "${SPOTIFY_MONET_CLASS}->textViewSetTextColor(Landroid/widget/TextView;I)V",
+    ),
+    wrapper(
+        "Landroid/widget/TextView;->setHighlightColor(I)V",
+        "${SPOTIFY_MONET_CLASS}->textViewSetHighlightColor(Landroid/widget/TextView;I)V",
+    ),
+    wrapper(
+        "Landroid/content/res/Resources;->getColor(I)I",
+        "${SPOTIFY_MONET_CLASS}->resourcesGetColor(Landroid/content/res/Resources;I)I",
+    ),
+    wrapper(
+        "Landroid/content/res/Resources;->getColor(ILandroid/content/res/Resources\$Theme;)I",
+        "${SPOTIFY_MONET_CLASS}->resourcesGetColorTheme(Landroid/content/res/Resources;ILandroid/content/res/Resources\$Theme;)I",
+    ),
+    wrapper(
+        "Landroid/content/res/TypedArray;->getColor(II)I",
+        "${SPOTIFY_MONET_CLASS}->typedArrayGetColor(Landroid/content/res/TypedArray;II)I",
+    ),
+
+    // RoundyUI drawable/view/shape hooks.
+    wrapper(
+        "Landroid/graphics/drawable/GradientDrawable;->setCornerRadius(F)V",
+        "${SPOTIFY_ROUNDY_CLASS}->gradientSetCornerRadius(Landroid/graphics/drawable/GradientDrawable;F)V",
+    ),
+    wrapper(
+        "Landroid/graphics/drawable/GradientDrawable;->setCornerRadii([F)V",
+        "${SPOTIFY_ROUNDY_CLASS}->gradientSetCornerRadii(Landroid/graphics/drawable/GradientDrawable;[F)V",
+    ),
+    wrapper(
+        "Landroid/widget/ImageView;->setImageDrawable(Landroid/graphics/drawable/Drawable;)V",
+        "${SPOTIFY_ROUNDY_CLASS}->imageViewSetImageDrawable(Landroid/widget/ImageView;Landroid/graphics/drawable/Drawable;)V",
+    ),
+    wrapper(
+        "Landroidx/appcompat/widget/AppCompatImageView;->setImageDrawable(Landroid/graphics/drawable/Drawable;)V",
+        "${SPOTIFY_ROUNDY_CLASS}->imageViewSetImageDrawable(Landroid/widget/ImageView;Landroid/graphics/drawable/Drawable;)V",
+    ),
+    wrapper(
+        "${ARTWORK_VIEW_CONSUMER_CLASS}->setImageDrawable(Landroid/graphics/drawable/Drawable;)V",
+        "${SPOTIFY_ROUNDY_CLASS}->imageViewSetImageDrawable(Landroid/widget/ImageView;Landroid/graphics/drawable/Drawable;)V",
+    ),
+    wrapper(
+        "${ARTWORK_VIEW_CREATIVE_CLASS}->setImageDrawable(Landroid/graphics/drawable/Drawable;)V",
+        "${SPOTIFY_ROUNDY_CLASS}->imageViewSetImageDrawable(Landroid/widget/ImageView;Landroid/graphics/drawable/Drawable;)V",
+    ),
+    wrapper(
+        "Landroidx/cardview/widget/CardView;->setRadius(F)V",
+        "${SPOTIFY_ROUNDY_CLASS}->cardSetRadius(Ljava/lang/Object;F)V",
+    ),
+    wrapper(
+        "${MATERIAL_CARD_VIEW_CLASS}->setRadius(F)V",
+        "${SPOTIFY_ROUNDY_CLASS}->cardSetRadius(Ljava/lang/Object;F)V",
+    ),
+    wrapper(
+        "${ARTWORK_VIEW_CONSUMER_CLASS}->getRadius()F",
+        "${SPOTIFY_ROUNDY_CLASS}->artworkGetRadius(Ljava/lang/Object;)F",
+    ),
+    wrapper(
+        "${ARTWORK_VIEW_CREATIVE_CLASS}->getRadius()F",
+        "${SPOTIFY_ROUNDY_CLASS}->artworkGetRadius(Ljava/lang/Object;)F",
+    ),
+    wrapper(
+        "${ARTWORK_VIEW_CONSUMER_CLASS}->getContentRadius()F",
+        "${SPOTIFY_ROUNDY_CLASS}->artworkGetContentRadius(Ljava/lang/Object;)F",
+        allowDirect = true,
+    ),
+    wrapper(
+        "Landroid/graphics/Outline;->setRoundRect(IIIIF)V",
+        "${SPOTIFY_ROUNDY_CLASS}->outlineSetRoundRect(Landroid/graphics/Outline;IIIIF)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Outline;->setRoundRect(Landroid/graphics/Rect;F)V",
+        "${SPOTIFY_ROUNDY_CLASS}->outlineSetRoundRectRect(Landroid/graphics/Outline;Landroid/graphics/Rect;F)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Outline;->setRect(IIII)V",
+        "${SPOTIFY_ROUNDY_CLASS}->outlineSetRect(Landroid/graphics/Outline;IIII)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Outline;->setRect(Landroid/graphics/Rect;)V",
+        "${SPOTIFY_ROUNDY_CLASS}->outlineSetRectRect(Landroid/graphics/Outline;Landroid/graphics/Rect;)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Canvas;->drawRect(FFFFLandroid/graphics/Paint;)V",
+        "${SPOTIFY_ROUNDY_CLASS}->canvasDrawRect(Landroid/graphics/Canvas;FFFFLandroid/graphics/Paint;)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Canvas;->drawRect(Landroid/graphics/RectF;Landroid/graphics/Paint;)V",
+        "${SPOTIFY_ROUNDY_CLASS}->canvasDrawRect(Landroid/graphics/Canvas;Landroid/graphics/RectF;Landroid/graphics/Paint;)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Canvas;->drawRoundRect(FFFFFFLandroid/graphics/Paint;)V",
+        "${SPOTIFY_ROUNDY_CLASS}->canvasDrawRoundRect(Landroid/graphics/Canvas;FFFFFFLandroid/graphics/Paint;)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Canvas;->drawRoundRect(Landroid/graphics/RectF;FFLandroid/graphics/Paint;)V",
+        "${SPOTIFY_ROUNDY_CLASS}->canvasDrawRoundRect(Landroid/graphics/Canvas;Landroid/graphics/RectF;FFLandroid/graphics/Paint;)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Path;->addRoundRect(FFFFFFLandroid/graphics/Path\$Direction;)V",
+        "${SPOTIFY_ROUNDY_CLASS}->pathAddRoundRect(Landroid/graphics/Path;FFFFFFLandroid/graphics/Path\$Direction;)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Path;->addRoundRect(Landroid/graphics/RectF;[FLandroid/graphics/Path\$Direction;)V",
+        "${SPOTIFY_ROUNDY_CLASS}->pathAddRoundRect(Landroid/graphics/Path;Landroid/graphics/RectF;[FLandroid/graphics/Path\$Direction;)V",
+    ),
+    wrapper(
+        "Landroid/graphics/Path;->addRoundRect(Landroid/graphics/RectF;FFLandroid/graphics/Path\$Direction;)V",
+        "${SPOTIFY_ROUNDY_CLASS}->pathAddRoundRect(Landroid/graphics/Path;Landroid/graphics/RectF;FFLandroid/graphics/Path\$Direction;)V",
+    ),
+
+    // Always-on anti-detection guards and pref-gated screenshot/playback wrappers.
+    wrapper(
+        "Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;",
+        "${SPOTIFY_GUARDS_CLASS}->forName(Ljava/lang/String;)Ljava/lang/Class;",
+    ),
+    wrapper(
+        "Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
+        "${SPOTIFY_GUARDS_CLASS}->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
+    ),
+    wrapper(
+        "Ljava/net/InetAddress;->getAllByName(Ljava/lang/String;)[Ljava/net/InetAddress;",
+        "${SPOTIFY_GUARDS_CLASS}->getAllByName(Ljava/lang/String;)[Ljava/net/InetAddress;",
+    ),
+    wrapper(
+        "Ljava/net/InetAddress;->getByName(Ljava/lang/String;)Ljava/net/InetAddress;",
+        "${SPOTIFY_GUARDS_CLASS}->getByName(Ljava/lang/String;)Ljava/net/InetAddress;",
+    ),
+    wrapper(
+        "Landroid/content/SharedPreferences\$Editor;->remove(Ljava/lang/String;)Landroid/content/SharedPreferences\$Editor;",
+        "${SPOTIFY_GUARDS_CLASS}->remove(Landroid/content/SharedPreferences\$Editor;Ljava/lang/String;)Landroid/content/SharedPreferences\$Editor;",
+    ),
+    wrapper(
+        "Landroid/view/Window;->setFlags(II)V",
+        "${SPOTIFY_GUARDS_CLASS}->setFlags(Landroid/view/Window;II)V",
+    ),
+    wrapper(
+        "Landroid/view/Window;->addFlags(I)V",
+        "${SPOTIFY_GUARDS_CLASS}->addFlags(Landroid/view/Window;I)V",
+    ),
+    wrapper(
+        "Landroid/view/SurfaceView;->setSecure(Z)V",
+        "${SPOTIFY_GUARDS_CLASS}->setSecure(Landroid/view/SurfaceView;Z)V",
+    ),
+    wrapper(
+        "Landroid/media/session/MediaSession;->setPlaybackToRemote(Landroid/media/VolumeProvider;)V",
+        "${SPOTIFY_GUARDS_CLASS}->setPlaybackToRemote(Landroid/media/session/MediaSession;Landroid/media/VolumeProvider;)V",
+    ),
+).toMap()
+
+private val REWRITABLE_OPCODES = setOf(
+    Opcode.INVOKE_VIRTUAL,
+    Opcode.INVOKE_VIRTUAL_RANGE,
+    Opcode.INVOKE_INTERFACE,
+    Opcode.INVOKE_INTERFACE_RANGE,
+    Opcode.INVOKE_STATIC,
+    Opcode.INVOKE_STATIC_RANGE,
+    Opcode.INVOKE_DIRECT,
+    Opcode.INVOKE_DIRECT_RANGE,
+)
+
+private val CONSTRUCTOR_SUBCLASSES = mapOf(
+    "Landroid/graphics/drawable/ColorDrawable;" to SPOTIFY_COLOR_DRAWABLE_CLASS,
+    "Landroid/graphics/PorterDuffColorFilter;" to SPOTIFY_PORTER_DUFF_CLASS,
+)
+
+private val SUPPORTED_CONSTRUCTOR_DESCRIPTORS = mapOf(
+    "Landroid/graphics/drawable/ColorDrawable;" to setOf("()V", "(I)V"),
+    "Landroid/graphics/PorterDuffColorFilter;" to setOf("(ILandroid/graphics/PorterDuff\$Mode;)V"),
+)
+
+private val CARD_CONSTRUCTOR_HOOKS = mapOf(
+    MATERIAL_CARD_VIEW_CLASS to "${SPOTIFY_ROUNDY_CLASS}->afterMaterialCardInit(Landroid/view/View;)V",
+    ENCORE_CARD_CLASS to "${SPOTIFY_ROUNDY_CLASS}->afterEncoreCardInit(Landroid/view/View;)V",
+)
+
+@Suppress("unused")
+val spotifyPatch = bytecodePatch(
+    name = "Spotify Tweaks (Monet, RoundyUI, AdBlock, Web Playback)",
+    description = "Direct Java bytecode patches for Spotify 9.2.14.22: Monet theming, RoundyUI, AdBlock, Web Playback/WebView helper, network logger, anti-detection guards, and long-press runtime settings.",
+    default = true,
+) {
+    compatibleWith(Constants.COMPATIBILITY_SPOTIFY)
+
+    extendWith("extensions/spotify.mpe")
+
+    execute {
+        injectSpotifyBootstrap()
+        applyCallsiteRewrites()
+        rewriteConstructors()
+        injectCardConstructorHooks()
+        injectViewAttachHooks()
+        injectBottomSheetHook()
+        injectNativeHttpHook()
+    }
+}
+
+private fun BytecodePatchContext.patchableClasses(): List<ClassDef> {
+    val result = mutableListOf<ClassDef>()
+    classDefForEach { classDef ->
+        val type = classDef.type
+        if (!type.startsWith(SPOTIFY_EXT_CLASS_PREFIX) && !type.startsWith(WEB_APP_CLASS_PREFIX)) {
+            result.add(classDef)
+        }
+    }
+    return result
+}
+
+private fun methodDescriptor(reference: MethodReference): String {
+    return reference.parameterTypes.joinToString(prefix = "(", postfix = ")") { it.toString() } +
+        reference.returnType
+}
+
+private fun methodKey(reference: MethodReference): String {
+    return "${reference.definingClass}->${reference.name}${methodDescriptor(reference)}"
+}
+
+private fun isRangeInvoke(opcode: Opcode): Boolean = opcode.name.endsWith("_RANGE")
+
+private fun registerListText(instruction: Instruction): String {
+    return when (instruction) {
+        is FiveRegisterInstruction -> {
+            val count = instruction.registerCount
+            val registers = when (count) {
+                0 -> emptyList()
+                1 -> listOf(instruction.registerC)
+                2 -> listOf(instruction.registerC, instruction.registerD)
+                3 -> listOf(instruction.registerC, instruction.registerD, instruction.registerE)
+                4 -> listOf(instruction.registerC, instruction.registerD, instruction.registerE, instruction.registerF)
+                5 -> listOf(
+                    instruction.registerC,
+                    instruction.registerD,
+                    instruction.registerE,
+                    instruction.registerF,
+                    instruction.registerG,
+                )
+                else -> throw PatchException("Unsupported register count $count")
+            }
+            "{${registers.joinToString(", ") { "v$it" }}}"
+        }
+
+        is RegisterRangeInstruction -> {
+            val start = instruction.startRegister
+            val count = instruction.registerCount.coerceAtLeast(1)
+            "{v$start .. v${start + count - 1}}"
+        }
+
+        else -> throw PatchException("Unsupported invoke instruction: ${instruction.opcode}")
+    }
+}
+
+private fun firstRegister(instruction: Instruction): Int? {
+    return when (instruction) {
+        is FiveRegisterInstruction -> if (instruction.registerCount > 0) instruction.registerC else null
+        is RegisterRangeInstruction -> if (instruction.registerCount > 0) instruction.startRegister else null
+        else -> null
+    }
+}
+
+private fun staticInvokeText(registers: List<Int>, target: String): String {
+    if (registers.isEmpty()) return "invoke-static {}, $target"
+    val needsRange = registers.size > 5 || registers.any { it > 15 }
+    val contiguous = registers.zipWithNext().all { (first, second) -> second == first + 1 }
+    if (needsRange && !contiguous) {
+        throw PatchException("Non-contiguous registers for static invoke: $registers -> $target")
+    }
+    return if (needsRange) {
+        "invoke-static/range {v${registers.first()} .. v${registers.last()}}, $target"
+    } else {
+        "invoke-static {${registers.joinToString(", ") { "v$it" }}}, $target"
+    }
+}
+
+private fun BytecodePatchContext.applyCallsiteRewrites() {
+    for (classDef in patchableClasses()) {
+        val mutableClass = mutableClassDefBy(classDef)
+        for (method in mutableClass.methods) {
+            val implementation = method.implementation ?: continue
+            val instructions = implementation.instructions.toList()
+            for ((index, instruction) in instructions.withIndex()) {
+                if (instruction.opcode !in REWRITABLE_OPCODES) continue
+                val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                val spec = SPOTIFY_WRAPPERS[methodKey(reference)] ?: continue
+                if (isDirectInvoke(instruction.opcode) && !spec.allowDirect) continue
+                val opcode = if (isRangeInvoke(instruction.opcode)) "invoke-static/range" else "invoke-static"
+                val replacement = "$opcode ${registerListText(instruction)}, ${spec.wrapperReference}"
+                method.replaceInstruction(index, replacement)
+            }
+        }
+    }
+}
+
+private fun isDirectInvoke(opcode: Opcode): Boolean {
+    return opcode == Opcode.INVOKE_DIRECT || opcode == Opcode.INVOKE_DIRECT_RANGE
+}
+
+private fun BytecodePatchContext.rewriteConstructors() {
+    for (classDef in patchableClasses()) {
+        val mutableClass = mutableClassDefBy(classDef)
+        for (method in mutableClass.methods) {
+            val implementation = method.implementation ?: continue
+            val instructions = implementation.instructions.toList()
+            for ((index, instruction) in instructions.withIndex()) {
+                if (!isDirectInvoke(instruction.opcode)) continue
+                val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                if (reference.name != "<init>") continue
+                val subclass = CONSTRUCTOR_SUBCLASSES[reference.definingClass] ?: continue
+                val descriptor = methodDescriptor(reference)
+                if (descriptor !in SUPPORTED_CONSTRUCTOR_DESCRIPTORS[reference.definingClass].orEmpty()) {
+                    continue
+                }
+                val receiver = firstRegister(instruction) ?: continue
+                val newInstanceIndex = findMatchingNewInstance(
+                    instructions = instructions,
+                    invokeIndex = index,
+                    receiver = receiver,
+                    expectedType = reference.definingClass,
+                ) ?: continue
+                val invokeOpcode = if (isRangeInvoke(instruction.opcode)) "invoke-direct/range" else "invoke-direct"
+                method.replaceInstruction(newInstanceIndex, "new-instance v$receiver, $subclass")
+                method.replaceInstruction(
+                    index,
+                    "$invokeOpcode ${registerListText(instruction)}, $subclass-><init>$descriptor",
+                )
+            }
+        }
+    }
+}
+
+private fun findMatchingNewInstance(
+    instructions: List<Instruction>,
+    invokeIndex: Int,
+    receiver: Int,
+    expectedType: String,
+): Int? {
+    for (index in invokeIndex - 1 downTo 0) {
+        val candidate = instructions[index]
+        if (candidate.opcode != Opcode.NEW_INSTANCE) continue
+        val destination = (candidate as? OneRegisterInstruction)?.registerA ?: continue
+        if (destination != receiver) continue
+        val type = ((candidate as? ReferenceInstruction)?.reference as? TypeReference)?.type ?: return null
+        return if (type == expectedType) index else null
+    }
+    return null
+}
+
+private fun BytecodePatchContext.injectCardConstructorHooks() {
+    for (classDef in patchableClasses()) {
+        val mutableClass = mutableClassDefBy(classDef)
+        for (method in mutableClass.methods) {
+            val implementation = method.implementation ?: continue
+            val instructions = implementation.instructions.toList()
+            val insertions = mutableListOf<Pair<Int, String>>()
+            for ((index, instruction) in instructions.withIndex()) {
+                if (!isDirectInvoke(instruction.opcode)) continue
+                val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                if (reference.name != "<init>") continue
+                val hook = CARD_CONSTRUCTOR_HOOKS[reference.definingClass] ?: continue
+                val receiver = firstRegister(instruction) ?: continue
+                insertions.add((index + 1) to staticInvokeText(listOf(receiver), hook))
+            }
+            for ((index, code) in insertions.sortedByDescending { it.first }) {
+                method.addInstructions(index, code)
+            }
+        }
+    }
+}
+
+private fun BytecodePatchContext.injectSpotifyBootstrap() {
+    val initTarget = "${SPOTIFY_RUNTIME_CLASS}->init(${CONTEXT_DESCRIPTOR})V"
+
+    val attachBaseContext = findMethodInHierarchy(
+        startType = SPOTIFY_APPLICATION_CLASS,
+        name = "attachBaseContext",
+        params = listOf(CONTEXT_DESCRIPTOR),
+    )
+    if (attachBaseContext != null) {
+        val insertIndex = findAfterSuperCall(attachBaseContext, "attachBaseContext")
+        val registers = parameterRegisters(attachBaseContext)
+        if (insertIndex != null && registers.isNotEmpty()) {
+            attachBaseContext.addInstructions(insertIndex, staticInvokeText(listOf(registers[0]), initTarget))
+            return
+        }
+    }
+
+    val onCreate = findMethodInHierarchy(
+        startType = SPOTIFY_APPLICATION_CLASS,
+        name = "onCreate",
+        params = emptyList(),
+    ) ?: throw PatchException("Could not find Spotify Application attachBaseContext(Context) or onCreate()")
+    val insertIndex = findAfterSuperCall(onCreate, "onCreate") ?: 0
+    val registers = parameterRegisters(onCreate)
+    if (registers.isEmpty()) {
+        throw PatchException("Could not locate Application instance register in onCreate()")
+    }
+    onCreate.addInstructions(insertIndex, staticInvokeText(listOf(registers[0]), initTarget))
+}
+
+private fun BytecodePatchContext.findMethodInHierarchy(
+    startType: String,
+    name: String,
+    params: List<String>,
+): MutableMethod? {
+    var currentType: String? = startType
+    val visited = mutableSetOf<String>()
+    while (currentType != null && currentType !in visited) {
+        visited.add(currentType)
+        if (currentType == "Landroid/app/Application;" || currentType == "Ljava/lang/Object;") {
+            return null
+        }
+        val classDef = classDefByOrNull(currentType) ?: return null
+        val match = classDef.methods.firstOrNull { method ->
+            method.name == name &&
+                method.returnType == "V" &&
+                method.parameterTypes.map { it.toString() } == params
+        }
+        if (match != null) {
+            val mutableClass = mutableClassDefBy(currentType)
+            return mutableClass.methods.firstOrNull { method ->
+                method.name == name &&
+                    method.returnType == "V" &&
+                    method.parameterTypes.map { it.toString() } == params
+            }
+        }
+        currentType = classDef.superclass
+    }
+    return null
+}
+
+private fun findAfterSuperCall(method: MutableMethod, methodName: String): Int? {
+    val instructions = method.implementation?.instructions ?: return null
+    for ((index, instruction) in instructions.withIndex()) {
+        if (instruction.opcode != Opcode.INVOKE_SUPER && instruction.opcode != Opcode.INVOKE_SUPER_RANGE) {
+            continue
+        }
+        val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+        if (reference?.name == methodName) return index + 1
+    }
+    return null
+}
+
+private fun parameterRegisters(method: MutableMethod): IntArray {
+    val implementation = method.implementation ?: return IntArray(0)
+    val isStatic = (method.accessFlags and 0x8) != 0
+    val widths = mutableListOf<Int>()
+    if (!isStatic) widths.add(1)
+    for (parameter in method.parameterTypes) {
+        val type = parameter.toString()
+        widths.add(if (type == "J" || type == "D") 2 else 1)
+    }
+    val totalParameterWords = widths.sum()
+    var register = implementation.registerCount - totalParameterWords
+    val result = IntArray(widths.size)
+    for (index in widths.indices) {
+        result[index] = register
+        register += widths[index]
+    }
+    return result
+}
+
+private fun BytecodePatchContext.injectViewAttachHooks() {
+    val monetCall = "${SPOTIFY_MONET_CLASS}->onViewAttached(${VIEW_DESCRIPTOR})V"
+    val roundyCall = "${SPOTIFY_ROUNDY_CLASS}->onViewAttached(${VIEW_DESCRIPTOR})V"
+    for (classDef in patchableClasses()) {
+        if (!isViewClass(classDef.type)) continue
+        val mutableClass = mutableClassDefBy(classDef)
+        for (method in mutableClass.methods) {
+            if (method.name != "onAttachedToWindow" || method.returnType != "V") continue
+            if (method.parameterTypes.isNotEmpty() || method.implementation == null) continue
+            val registers = parameterRegisters(method)
+            if (registers.isEmpty()) continue
+            val code = buildString {
+                appendLine(staticInvokeText(listOf(registers[0]), monetCall))
+                append(staticInvokeText(listOf(registers[0]), roundyCall))
+            }
+            method.addInstructions(0, code)
+        }
+    }
+}
+
+private fun BytecodePatchContext.isViewClass(type: String): Boolean {
+    var current: String? = type
+    val visited = mutableSetOf<String>()
+    while (current != null && visited.add(current)) {
+        if (current == VIEW_DESCRIPTOR) return true
+        if (current == "Ljava/lang/Object;" ||
+            current == "Landroid/app/Dialog;" ||
+            current == "Landroid/app/Activity;" ||
+            current == "Landroid/app/Service;" ||
+            current == "Landroid/content/Context;"
+        ) {
+            return false
+        }
+        if (current.startsWith("Landroid/view/") ||
+            current.startsWith("Landroid/widget/") ||
+            current.startsWith("Landroid/webkit/")
+        ) {
+            return true
+        }
+        val classDef = classDefByOrNull(current) ?: return false
+        current = classDef.superclass
+    }
+    return false
+}
+
+private fun BytecodePatchContext.injectBottomSheetHook() {
+    val classDef = classDefByOrNull("Lcom/google/android/material/bottomsheet/BottomSheetBehavior;") ?: return
+    val mutableClass = mutableClassDefBy(classDef)
+    val method = mutableClass.methods.firstOrNull { method ->
+        method.name == "h" &&
+            method.returnType == "Z" &&
+            method.parameterTypes.map { it.toString() } == listOf(
+                "Landroidx/coordinatorlayout/widget/CoordinatorLayout;",
+                VIEW_DESCRIPTOR,
+                "I",
+            ) &&
+            method.implementation != null
+    } ?: return
+    val registers = parameterRegisters(method)
+    if (registers.size < 3) return
+    val target = "${SPOTIFY_ROUNDY_CLASS}->afterBottomSheetChild(Ljava/lang/Object;Ljava/lang/Object;${VIEW_DESCRIPTOR})V"
+    method.addInstructions(0, staticInvokeText(listOf(registers[0], registers[1], registers[2]), target))
+}
+
+private fun BytecodePatchContext.injectNativeHttpHook() {
+    val classDef = classDefByOrNull("Lcom/spotify/core/http/NativeHttpConnection;") ?: return
+    val mutableClass = mutableClassDefBy(classDef)
+    val method = mutableClass.methods.firstOrNull { method ->
+        method.name == "send" &&
+            method.returnType == "V" &&
+            method.parameterTypes.map { it.toString() } == listOf(
+                "Lcom/spotify/core/http/HttpRequest;",
+                "Lcom/spotify/core/http/HttpOptions;",
+            ) &&
+            method.implementation != null
+    } ?: return
+    val registers = parameterRegisters(method)
+    if (registers.size < 3) return
+    val target = "${SPOTIFY_HTTP_CLASS}->processRequest(Ljava/lang/Object;Ljava/lang/Object;)Z"
+    val snippet = """
+        ${staticInvokeText(listOf(registers[1], registers[2]), target)}
+        move-result v0
+        if-eqz v0, :morphe_http_continue
+        return-void
+        :morphe_http_continue
+    """.trimIndent()
+    method.addInstructions(0, snippet)
+}

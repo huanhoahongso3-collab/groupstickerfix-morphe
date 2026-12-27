@@ -34,6 +34,19 @@ object Constants {
         )
     )
 
+    val COMPATIBILITY_SPOTIFY = Compatibility(
+        name = "Spotify",
+        packageName = "com.spotify.music",
+        apkFileType = ApkFileType.APK,
+        appIconColor = 0x1DB954,
+        targets = listOf(
+            AppTarget(
+                version = "9.2.14.22",
+                description = "Spotify 9.2.14.22 (direct Java bytecode patches, no Pine)"
+            )
+        )
+    )
+
     val COMPATIBILITY_ZALO = Compatibility(
         name = "Zalo",
         packageName = "com.zing.zalo",
