@@ -17,6 +17,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.Window;
@@ -181,7 +182,7 @@ public final class SpotifyRuntime {
                         reason = "user present";
                     } else if (Intent.ACTION_CONFIGURATION_CHANGED.equals(action)) {
                         reason = "configuration changed";
-                    } else if (Intent.ACTION_POWER_SAVE_MODE_CHANGED.equals(action)) {
+                    } else if (PowerManager.ACTION_POWER_SAVE_MODE_CHANGED.equals(action)) {
                         reason = "power save mode changed";
                     } else if (Intent.ACTION_AIRPLANE_MODE_CHANGED.equals(action)) {
                         reason = "airplane mode changed";
@@ -204,7 +205,7 @@ public final class SpotifyRuntime {
             filter.addAction(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_USER_PRESENT);
             filter.addAction(Intent.ACTION_CONFIGURATION_CHANGED);
-            filter.addAction(Intent.ACTION_POWER_SAVE_MODE_CHANGED);
+            filter.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
             filter.addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED);
             if (Build.VERSION.SDK_INT >= 33) {
                 context.registerReceiver(

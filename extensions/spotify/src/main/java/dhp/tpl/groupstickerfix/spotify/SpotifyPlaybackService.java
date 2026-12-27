@@ -123,12 +123,11 @@ public final class SpotifyPlaybackService extends Service {
                 .setOngoing(true)
                 .setCategory(Notification.CATEGORY_TRANSPORT)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .setShowWhen(false);
+                .setShowWhen(false)
+                .setOnlyAlertOnce(true)
+                .setDefaults(0);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
             builder.setPriority(Notification.PRIORITY_LOW);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder.setSilent(true);
         }
         if (contentIntent != null) builder.setContentIntent(contentIntent);
         return builder.build();
