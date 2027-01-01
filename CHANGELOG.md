@@ -1,3 +1,7 @@
+## [1.2.1-dev.48](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/compare/v1.2.0...v1.2.1-dev.48) (2027-01-01)
+
+_No changes in this release._
+
 ## [1.2.0](https://github.com/huanhoahongso3-collab/groupstickerfix-morphe/compare/v1.1.2...v1.2.0) (2027-01-01)
 
 ### ✨ New Features
