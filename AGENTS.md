@@ -17,7 +17,8 @@ Read this file before changing code, workflows, or release metadata.
 
 ## Spotify rules (non-negotiable)
 
-- Spotify (`com.spotify.music`, version **9.2.14.22** only) uses **direct Morphe bytecode patches**. Never add Pine to Spotify and never inject the installed GroupStickerFix module into Spotify.
+- Spotify (`com.spotify.music`, version **9.2.14.22** only) uses **direct Morphe bytecode patches**. Never add Pine to the direct Spotify 9.2.14.22 patches and never inject the installed GroupStickerFix module into them.
+- The separate universal opt-in patch **`Custom Xposed Module Loader (Pine)`** (`default = false`, no `compatibleWith`) is intentionally independent of both `GroupStickerFix (Non-Root Module Loader)` and the direct Spotify 9.2.14.22 patches so users can load one or more custom LSPosed/Xposed modules via Pine on any app and any version (including Spotify or Zalo).
 - **Do not use `jadx`.** Decode Spotify APKs only with **apktool** when rediscovering hooks/smali.
 - Spotify helper code belongs in `extensions/spotify/`; keep `extensions/extension/` untouched.
 - Keep these upstream/Premium/gated features out: `UnlockPremium`, `LogOutPatch`, `SanitizeSharingLinks`, `FixThirdPartyLaunchersWidgets`, `PlaybackMonitor`.

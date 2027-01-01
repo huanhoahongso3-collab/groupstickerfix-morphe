@@ -1,10 +1,13 @@
 package dhp.tpl.groupstickerfix.morphe
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.booleanOption
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
+import app.morphe.patcher.patch.stringsOption
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
@@ -14,11 +17,41 @@ import java.io.File
 
 private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
 private val SUPPORTED_ABIS = listOf("arm64-v8a", "armeabi-v7a")
+private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
 
 @Volatile
 private var targetApplicationClass: String? = null
 
-private fun createModuleResourcePatch(modulePackage: String) = resourcePatch {
+private fun parseModulePackages(rawEntries: List<String>?): List<String> =
+    rawEntries.orEmpty()
+        .flatMap { it.split(Regex("[,;\\s]+")) }
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+
+private val customModulePackagesOption = stringsOption(
+    key = "modulePackages",
+    default = null,
+    title = "Xposed module packages",
+    description = "Package names of installed LSPosed/Xposed modules to load via Pine. Add multiple entries or separate with commas/newlines (e.g. dhp.tpl.spotify.webview, dhp.tpl.groupstickerfix).",
+    required = true,
+) { list ->
+    val parsed = parseModulePackages(list)
+    parsed.isNotEmpty() && parsed.all { PACKAGE_NAME_REGEX.matches(it) }
+}
+
+private val customStealthModeOption = booleanOption(
+    key = "stealthMode",
+    default = false,
+    title = "Stealth mode (Pine anti-checks)",
+    description = "Enable PineConfig.antiChecks and suppress loader logcat output. Recommended for apps with root/hook detection such as Spotify.",
+)
+
+private val pineExtensionPatch = bytecodePatch {
+    extendWith("extensions/extension.mpe")
+}
+
+private val pineNativeLibResourcePatch = resourcePatch {
     execute {
         document("AndroidManifest.xml").use { doc ->
             val manifest = doc.documentElement
@@ -36,32 +69,6 @@ private fun createModuleResourcePatch(modulePackage: String) = resourcePatch {
                 rawName.startsWith(".") -> "$pkg$rawName"
                 rawName.contains(".") -> rawName
                 else -> "$pkg.$rawName"
-            }
-
-            // Add <queries><package android:name="<modulePackage>" /></queries>
-            // so Android 11+ (API 30+) allows checking whether the module APK is installed.
-            val queriesNodes = manifest.getElementsByTagName("queries")
-            val queriesEl: Element = if (queriesNodes.length > 0) {
-                queriesNodes.item(0) as Element
-            } else {
-                doc.createElement("queries").also { manifest.appendChild(it) }
-            }
-
-            var alreadyDeclared = false
-            val pkgNodes = queriesEl.getElementsByTagName("package")
-            for (i in 0 until pkgNodes.length) {
-                val node = pkgNodes.item(i) as? Element ?: continue
-                val declared = node.getAttributeNS(ANDROID_NS, "name")
-                    .ifEmpty { node.getAttribute("android:name") }
-                if (declared == modulePackage) {
-                    alreadyDeclared = true
-                    break
-                }
-            }
-            if (!alreadyDeclared) {
-                val pkgEl = doc.createElement("package")
-                pkgEl.setAttribute("android:name", modulePackage)
-                queriesEl.appendChild(pkgEl)
             }
         }
 
@@ -93,7 +100,60 @@ private fun createModuleResourcePatch(modulePackage: String) = resourcePatch {
     }
 }
 
-private val groupStickerFixResourcePatch = createModuleResourcePatch(Constants.MODULE_PACKAGE)
+private fun createModuleResourcePatch(resolveModulePackages: () -> List<String>) = resourcePatch {
+    dependsOn(pineNativeLibResourcePatch)
+
+    execute {
+        val modulePackages = resolveModulePackages()
+        if (modulePackages.isEmpty()) {
+            return@execute
+        }
+
+        document("AndroidManifest.xml").use { doc ->
+            val manifest = doc.documentElement
+
+            // Add <queries><package android:name="<modulePackage>" /></queries>
+            // so Android 11+ (API 30+) allows checking whether each module APK is installed.
+            val queriesNodes = manifest.getElementsByTagName("queries")
+            val queriesEl: Element = if (queriesNodes.length > 0) {
+                queriesNodes.item(0) as Element
+            } else {
+                doc.createElement("queries").also { manifest.appendChild(it) }
+            }
+
+            val existing = mutableSetOf<String>()
+            val pkgNodes = queriesEl.getElementsByTagName("package")
+            for (i in 0 until pkgNodes.length) {
+                val node = pkgNodes.item(i) as? Element ?: continue
+                val declared = node.getAttributeNS(ANDROID_NS, "name")
+                    .ifEmpty { node.getAttribute("android:name") }
+                if (declared.isNotEmpty()) {
+                    existing.add(declared)
+                }
+            }
+
+            for (modulePackage in modulePackages) {
+                if (existing.add(modulePackage)) {
+                    val pkgEl = doc.createElement("package")
+                    pkgEl.setAttribute("android:name", modulePackage)
+                    queriesEl.appendChild(pkgEl)
+                }
+            }
+        }
+    }
+}
+
+private val groupStickerFixResourcePatch = createModuleResourcePatch {
+    listOf(Constants.MODULE_PACKAGE)
+}
+
+private val customXposedModuleResourcePatch = createModuleResourcePatch {
+    val parsed = parseModulePackages(customModulePackagesOption.value)
+    if (parsed.isEmpty()) {
+        throw PatchException("Option 'modulePackages' must specify at least one valid Xposed module package name.")
+    }
+    parsed
+}
 
 @Suppress("unused")
 val groupStickerFixPatch = bytecodePatch(
@@ -108,12 +168,62 @@ val groupStickerFixPatch = bytecodePatch(
         Constants.COMPATIBILITY_ZALO,
     )
 
-    dependsOn(groupStickerFixResourcePatch)
-
-    extendWith("extensions/extension.mpe")
+    dependsOn(groupStickerFixResourcePatch, pineExtensionPatch)
 
     execute {
         injectModuleLoader(loaderMethod = "init")
+    }
+}
+
+@Suppress("unused")
+val customXposedModuleLoaderPatch = bytecodePatch(
+    name = "Custom Xposed Module Loader (Pine)",
+    description = "Universal non-root Pine loader for any app and any version (Spotify, Zalo, Facebook, Messenger, Instagram, etc.) without relying on native app patches. Loads one or more installed LSPosed/Xposed modules specified by package name.",
+    default = false
+) {
+    dependsOn(customXposedModuleResourcePatch, pineExtensionPatch)
+
+    customModulePackagesOption()
+    customStealthModeOption()
+
+    execute {
+        val packages = parseModulePackages(customModulePackagesOption.value)
+        if (packages.isEmpty() || packages.any { !PACKAGE_NAME_REGEX.matches(it) }) {
+            throw PatchException(
+                "Invalid 'modulePackages' value. Provide one or more valid Android package names (e.g. dhp.tpl.spotify.webview)."
+            )
+        }
+        val stealth = customStealthModeOption.value ?: false
+        val spec = packages.joinToString(",")
+
+        val loaderClass = mutableClassDefBy(Constants.LOADER_CLASS)
+        val packagesGetter = loaderClass.methods.firstOrNull { method ->
+            method.name == "getCustomModulePackages" &&
+                method.parameterTypes.isEmpty() &&
+                method.returnType == "Ljava/lang/String;"
+        } ?: throw PatchException("Could not find GroupStickerFixLoader.getCustomModulePackages()")
+        packagesGetter.addInstructions(
+            0,
+            """
+                const-string v0, "$spec"
+                return-object v0
+            """.trimIndent()
+        )
+
+        val stealthGetter = loaderClass.methods.firstOrNull { method ->
+            method.name == "isCustomStealth" &&
+                method.parameterTypes.isEmpty() &&
+                method.returnType == "Z"
+        } ?: throw PatchException("Could not find GroupStickerFixLoader.isCustomStealth()")
+        stealthGetter.addInstructions(
+            0,
+            """
+                const/4 v0, ${if (stealth) "0x1" else "0x0"}
+                return v0
+            """.trimIndent()
+        )
+
+        injectModuleLoader(loaderMethod = "initCustom")
     }
 }
 

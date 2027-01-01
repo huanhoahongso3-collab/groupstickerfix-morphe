@@ -30,6 +30,12 @@ Instead of re-implementing every hook as fragile static smali patches, this bund
 | Instagram | `com.instagram.android` | `dhp.tpl.groupstickerfix` | Any (`null`) |
 | Zalo | `com.zing.zalo` | `dhp.tpl.groupstickerfix` | Any (`null`) |
 | Spotify | `com.spotify.music` | Built-in direct patches (no Pine) | `9.2.14.22` |
+| Any app *(opt-in)* | Any (`null`) | **Custom Xposed Module Loader (Pine)** — user-specified module package(s) | Any (`null`) |
+
+> **Custom Xposed Module Loader (Pine):** A separate, universal, opt-in patch (`default = false`) that works on **any app and any version** (Spotify of any version, Zalo, Facebook, Messenger, Instagram, or any other Android app) without relying on any native Spotify patches or modifying the main `GroupStickerFix (Non-Root Module Loader)` patch.
+> - **Xposed module packages** (`modulePackages`, required) — enter one or multiple installed LSPosed/Xposed module package names (separate multiple entries or use commas/spaces/newlines, e.g. `dhp.tpl.spotify.webview, dhp.tpl.groupstickerfix`). Each module gets its own `<queries>` entry in `AndroidManifest.xml` and its own isolated native library extraction directory under `codeCacheDir/pine-module-native/<modulePkg>/`.
+> - **Stealth mode (Pine anti-checks)** (`stealthMode`, default `false`) — enables `PineConfig.antiChecks = true` and suppresses loader logcat output. Recommended for apps with root/hook detection such as Spotify.
+> - All specified modules are loaded via `PineXposed.loadModule(...)`, and `PineXposed.onPackageLoad(...)` is invoked once after the batch finishes so each module receives a single `handleLoadPackage` callback.
 
 > **Spotify support:** Spotify uses separate direct Java bytecode patches and does **not** use Pine or the installed GroupStickerFix module. The Spotify patches are split by feature so each one can be enabled independently, except **Spotify Runtime**, which is mandatory:
 > - **Spotify Runtime** (**required — cannot be deselected**) — bootstrap, WebView/Web Player runtime support, media foreground service, system/network/audio/memory hooks, auto-open login, and volume keys. Morphe Manager forces this patch to stay selected (locked on) and prevents deselecting it. **Spotify Runtime must be selected for any Spotify mod to work**; every other Spotify patch depends on it.

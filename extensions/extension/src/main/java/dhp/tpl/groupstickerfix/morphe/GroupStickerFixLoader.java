@@ -13,7 +13,9 @@ import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.ZipEntry;
@@ -46,94 +48,139 @@ public final class GroupStickerFixLoader {
     }
 
     public static void init(Context context, String modulePkg, boolean stealth) {
-        if (context == null || modulePkg == null || modulePkg.isEmpty()) {
+        initModules(context, modulePkg, stealth);
+    }
+
+    /**
+     * Entry point injected by the universal Custom Xposed Module Loader patch.
+     * The patch rewrites {@link #getCustomModulePackages()} and {@link #isCustomStealth()}
+     * at patch time with the user-configured module package list and stealth flag.
+     */
+    public static void initCustom(Context context) {
+        initModules(context, getCustomModulePackages(), isCustomStealth());
+    }
+
+    private static String getCustomModulePackages() {
+        return "";
+    }
+
+    private static boolean isCustomStealth() {
+        return false;
+    }
+
+    public static void initModules(Context context, String modulePackagesSpec, boolean stealth) {
+        if (context == null || modulePackagesSpec == null || modulePackagesSpec.isEmpty()) {
             return;
         }
-        if (!LOADED_MODULES.add(modulePkg)) {
+
+        String packageName = context.getPackageName();
+        String processName = getProcessName();
+        if (processName != null && !processName.equals(packageName)) {
+            return;
+        }
+
+        List<String> toLoad = new ArrayList<>();
+        for (String raw : modulePackagesSpec.split("[,;\\s]+")) {
+            String pkg = raw.trim();
+            if (!pkg.isEmpty() && LOADED_MODULES.add(pkg)) {
+                toLoad.add(pkg);
+            }
+        }
+        if (toLoad.isEmpty()) {
             return;
         }
 
         try {
-            String packageName = context.getPackageName();
-            String processName = getProcessName();
-            if (processName != null && !processName.equals(packageName)) {
-                return;
-            }
-
             PackageManager pm = context.getPackageManager();
-            ApplicationInfo moduleInfo;
-            try {
-                moduleInfo = pm.getApplicationInfo(modulePkg, 0);
-            } catch (PackageManager.NameNotFoundException e) {
-                if (!stealth) {
-                    Log.w(TAG, "Module " + modulePkg + " is not installed; skipping hooks.");
-                }
-                return;
-            }
-
-            String sourceDir = moduleInfo.sourceDir;
-            if (sourceDir == null || sourceDir.isEmpty()) {
-                return;
-            }
-
-            File moduleApk = new File(sourceDir);
-            if (!moduleApk.exists() || !moduleApk.canRead()) {
-                return;
-            }
-
             PineConfig.debug = false;
             PineConfig.debuggable = false;
-            PineConfig.antiChecks = stealth;
+            if (stealth) {
+                PineConfig.antiChecks = true;
+            }
             PineConfig.disableHiddenApiPolicy = true;
             PineConfig.disableHiddenApiPolicyForPlatformDomain = true;
 
-            if (!stealth) {
-                Log.i(TAG, "Loading " + modulePkg + " from " + sourceDir + " into " + packageName);
-            }
+            int loadedCount = 0;
+            for (String modulePkg : toLoad) {
+                try {
+                    ApplicationInfo moduleInfo;
+                    try {
+                        moduleInfo = pm.getApplicationInfo(modulePkg, 0);
+                    } catch (PackageManager.NameNotFoundException e) {
+                        if (!stealth) {
+                            Log.w(TAG, "Module " + modulePkg + " is not installed; skipping hooks.");
+                        }
+                        continue;
+                    }
 
-            // Pine's ModuleClassLoader only sees the system native library directories
-            // unless it is given a search path. Modules that bundle DexKit (or any other
-            // JNI library in their APK) call System.loadLibrary from that class loader,
-            // so extract the module's matching-ABI libraries into app-private storage
-            // and hand that directory to Pine.
-            File nativeDir = null;
-            try {
-                nativeDir = extractModuleNativeLibraries(context, moduleApk);
-            } catch (Throwable t) {
-                if (!stealth) {
-                    Log.w(TAG, "Failed to extract native libraries for " + modulePkg, t);
+                    String sourceDir = moduleInfo.sourceDir;
+                    if (sourceDir == null || sourceDir.isEmpty()) {
+                        continue;
+                    }
+
+                    File moduleApk = new File(sourceDir);
+                    if (!moduleApk.exists() || !moduleApk.canRead()) {
+                        continue;
+                    }
+
+                    if (!stealth) {
+                        Log.i(TAG, "Loading " + modulePkg + " from " + sourceDir + " into " + packageName);
+                    }
+
+                    // Pine's ModuleClassLoader only sees the system native library directories
+                    // unless it is given a search path. Modules that bundle DexKit (or any other
+                    // JNI library in their APK) call System.loadLibrary from that class loader,
+                    // so extract the module's matching-ABI libraries into per-module app-private
+                    // storage and hand that directory to Pine.
+                    File nativeDir = null;
+                    try {
+                        nativeDir = extractModuleNativeLibraries(context, modulePkg, moduleApk);
+                    } catch (Throwable t) {
+                        if (!stealth) {
+                            Log.w(TAG, "Failed to extract native libraries for " + modulePkg, t);
+                        }
+                    }
+                    PineXposed.loadModule(moduleApk, nativeDir != null ? nativeDir.getAbsolutePath() : null, false);
+                    loadedCount++;
+                    if (!stealth) {
+                        Log.i(TAG, "Loaded " + modulePkg + " into " + packageName);
+                    }
+                } catch (Throwable t) {
+                    if (!stealth) {
+                        Log.e(TAG, "Failed to load " + modulePkg, t);
+                    }
                 }
             }
-            PineXposed.loadModule(moduleApk, nativeDir != null ? nativeDir.getAbsolutePath() : null, false);
-            PineXposed.onPackageLoad(
-                    packageName,
-                    processName != null ? processName : packageName,
-                    context.getApplicationInfo(),
-                    true,
-                    context.getClassLoader()
-            );
-            if (!stealth) {
-                Log.i(TAG, "Loaded " + modulePkg + " into " + packageName);
+
+            if (loadedCount > 0) {
+                PineXposed.onPackageLoad(
+                        packageName,
+                        processName != null ? processName : packageName,
+                        context.getApplicationInfo(),
+                        true,
+                        context.getClassLoader()
+                );
             }
         } catch (Throwable t) {
             if (!stealth) {
-                Log.e(TAG, "Failed to load " + modulePkg, t);
+                Log.e(TAG, "Failed to initialize Xposed modules", t);
             }
         }
     }
 
     /**
-     * Copies lib/<abi>/*.so from the module APK into an app-private directory and
+     * Copies lib/<abi>/*.so from the module APK into a per-module app-private directory and
      * returns that directory, or null when the APK has no native libraries for a
      * supported ABI.
      */
-    private static File extractModuleNativeLibraries(Context context, File moduleApk) throws IOException {
+    private static File extractModuleNativeLibraries(Context context, String modulePkg, File moduleApk) throws IOException {
         String[] abis = Build.SUPPORTED_ABIS;
         if (abis == null || abis.length == 0) {
             return null;
         }
 
-        File nativeDir = new File(context.getCodeCacheDir(), "pine-module-native");
+        String safeDir = modulePkg.replaceAll("[^a-zA-Z0-9._-]", "_");
+        File nativeDir = new File(new File(context.getCodeCacheDir(), "pine-module-native"), safeDir);
         if (nativeDir.exists()) {
             File[] stale = nativeDir.listFiles();
             if (stale != null) {
